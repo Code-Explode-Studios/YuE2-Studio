@@ -1503,6 +1503,7 @@ function AppContent() {
             likedSongIds={likedSongIds}
             onToggleLike={toggleLike}
             onAddToPlaylist={openAddToPlaylistModal}
+            onAddToAlbum={openAddToAlbumModal}
             onDeleteMany={handleDeleteSongs}
             onMidiMany={transcribeManyToMidi}
             selectedSong={selectedSong}
@@ -1619,6 +1620,7 @@ function AppContent() {
                 onToggleLike={toggleLike}
                 onAddToPlaylist={openAddToPlaylistModal}
                 onAddManyToPlaylist={openAddToPlaylistModal}
+                onAddManyToAlbum={openAddToAlbumModal}
                 onMidiMany={transcribeManyToMidi}
                 onOpenCoverRegen={openCoverRegen}
                 onShowDetails={handleShowDetails}

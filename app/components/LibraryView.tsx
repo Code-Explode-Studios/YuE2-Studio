@@ -60,6 +60,7 @@ interface LibraryViewProps {
   likedSongIds: Set<string>;
   onToggleLike: (songId: string) => void;
   onAddToPlaylist: (songs: Song | Song[]) => void;
+  onAddToAlbum?: (songs: Song[]) => void;
   onDeleteMany: (songs: Song[]) => void;
   onMidiMany: (songs: Song[]) => void;
   /** The song the details show; a row click chooses it without playing it. */
@@ -88,6 +89,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     likedSongIds,
     onToggleLike,
     onAddToPlaylist,
+    onAddToAlbum,
     onDeleteMany,
     onMidiMany,
     selectedSong,
@@ -191,6 +193,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             onToggleLike={onToggleLike}
             onAddToPlaylist={song => onAddToPlaylist(song)}
             onAddManyToPlaylist={chosen => onAddToPlaylist(chosen)}
+            onAddManyToAlbum={onAddToAlbum}
             onShowDetails={onShowDetails}
             onOpenCoverRegen={onOpenCoverRegen}
             detailsSongId={detailsSongId}

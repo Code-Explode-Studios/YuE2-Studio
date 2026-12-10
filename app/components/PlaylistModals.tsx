@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Plus, Music, GripVertical } from 'lucide-react';
+import { X, Plus, GripVertical } from 'lucide-react';
 import { Playlist } from '../types';
 import { useI18n } from '../context/I18nContext';
 import { useLibrarySongs, useLibraryTrashedSongs } from '../services/studioQueries';
-import { collectionSongAvailability } from './PlaylistEditor';
+import { collectionSongAvailability, PlaylistCover } from './PlaylistEditor';
 
 interface CreatePlaylistModalProps {
   isOpen: boolean;
@@ -186,11 +186,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({ isOpen, 
                 className={`group flex w-full items-center gap-3 rounded-lg p-3 transition-colors hover:bg-zinc-100 dark:hover:bg-white/5 ${kind === 'album' ? 'cursor-grab active:cursor-grabbing' : ''} ${draggedAlbum === playlist.id ? 'opacity-40' : ''} ${hoverAlbum === playlist.id && draggedAlbum !== playlist.id ? 'ring-2 ring-pink-500' : ''}`}
               >
                 <div className="w-10 h-10 bg-zinc-200 dark:bg-zinc-800 rounded-sm flex items-center justify-center text-zinc-500 group-hover:text-zinc-900 dark:group-hover:text-white shrink-0 overflow-hidden">
-                  {playlist.coverUrl ? (
-                    <img src={playlist.coverUrl} className="w-full h-full object-cover" alt="" />
-                  ) : (
-                    <Music size={18} />
-                  )}
+                  <PlaylistCover playlist={playlist} songs={availability.active} className="h-full w-full" />
                 </div>
                 <div className="text-left overflow-hidden">
                   <div className="font-medium text-zinc-900 dark:text-white truncate">{playlist.name}</div>
