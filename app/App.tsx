@@ -14,6 +14,7 @@ import { ReplayModal } from './components/ReplayModal';
 import { ProcessingModal } from './components/ProcessingModal';
 import { VideoGeneratorModal } from './components/VideoGeneratorModal';
 import { SongActions, SongActionsProvider } from './context/SongActionsContext';
+import type { ReuseSeedMode } from './services/generationInputs';
 import { useBridgeCommand } from './services/mcpBridge';
 import { apiUrl } from './services/apiBase';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -713,7 +714,7 @@ function AppContent() {
   const [queuePlaylistId, setQueuePlaylistId] = useState<string | null>(null);
 
   // Reuse State
-  const [reuseData, setReuseData] = useState<{ song: Song, timestamp: number } | null>(null);
+  const [reuseData, setReuseData] = useState<{ song: Song, timestamp: number, seedMode?: ReuseSeedMode } | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const pausePlayer = useCallback(() => {
@@ -955,11 +956,11 @@ function AppContent() {
   };
 
   // Reuse Handler
-  const handleReuse = (song: Song) => {
+  const handleReuse = (song: Song, seedMode: ReuseSeedMode = 'same') => {
     if (song.ditModel === 'openrouter') chooseMusicEngine('openrouter');
     else if (song.ditModel === 'yue2-cpp') chooseMusicEngine('local');
     else if (isProfileMusicEngine(song.ditModel)) chooseMusicEngine(song.ditModel);
-    setReuseData({ song, timestamp: Date.now() });
+    setReuseData(previous => ({ song, seedMode, timestamp: Math.max(Date.now(), (previous?.timestamp ?? 0) + 1) }));
     setCurrentView('create');
     setMobileShowList(false);
   };
@@ -2143,6 +2144,7 @@ function AppContent() {
                 }}
                 onGenerate={generations.generate}
                 onCancelJob={generations.cancel}
+                onCancelAll={() => void generations.cancelAll()}
                 isGenerating={generations.isGenerating}
                 generationPaused={generations.generationPaused}
                 activeJobCount={generations.activeJobCount}
@@ -2223,7 +2225,7 @@ function AppContent() {
     queue: queueFromWindow,
   };
   const songActions = useMemo<SongActions>(() => ({
-    reusePrompt: song => songActionsLatest.current.reusePrompt(song),
+    reusePrompt: (song, seedMode) => songActionsLatest.current.reusePrompt(song, seedMode),
     replay: song => songActionsLatest.current.replay(song),
     exportVideo: song => songActionsLatest.current.exportVideo(song),
     addToPlaylist: song => songActionsLatest.current.addToPlaylist(song),

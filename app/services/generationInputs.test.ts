@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generationCount, pinnedGenerationSeed } from './generationInputs';
+import { generationCount, pinnedGenerationSeed, reuseGenerationSettings } from './generationInputs';
 
 describe('generation inputs', () => {
   it.each([
@@ -18,4 +18,11 @@ describe('generation inputs', () => {
     ('treats %s as an unpinned seed', value => {
       expect(pinnedGenerationSeed(value)).toBeUndefined();
     });
+});
+
+it('reuses the same seed, including zero, without changing the saved song', () => {
+  const saved = { seed: 0, lm_seed: 42, abc: 'score', semantic_tokens: 'audio codes', style: 'folk' };
+  expect(reuseGenerationSettings(saved, 'same')).toEqual(saved);
+  expect(reuseGenerationSettings(saved, 'random')).toEqual({ abc: 'score', style: 'folk' });
+  expect(saved).toEqual({ seed: 0, lm_seed: 42, abc: 'score', semantic_tokens: 'audio codes', style: 'folk' });
 });

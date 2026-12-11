@@ -41,7 +41,7 @@ import {
     Disc3,
 } from 'lucide-react';
 import { openExport } from './ExportDialog';
-import { songMenuStrings } from '../i18n/songMenu';
+import { songMenuStrings, reuseSeedStrings } from '../i18n/songMenu';
 
 /** The one menu of a song. Its actions come from the app through
  *  SongActionsContext, so every place that opens it offers the same items. */
@@ -363,11 +363,18 @@ export const SongDropdownMenu: React.FC<SongDropdownMenuProps> = ({
                     <div role="group" aria-label={menuText.again}>
                         <MenuHeading>{menuText.again}</MenuHeading>
                         {actions.reusePrompt && (
-                            <MenuItem
-                                icon={<Repeat size={14} />}
-                                label={t('reusePrompt')}
-                                onClick={() => handleAction(() => actions.reusePrompt?.(song))}
-                            />
+                            <>
+                                <MenuItem
+                                    icon={<Repeat size={14} />}
+                                    label={reuseSeedStrings[language].same}
+                                    onClick={() => handleAction(() => actions.reusePrompt?.(song, 'same'))}
+                                />
+                                <MenuItem
+                                    icon={<Repeat size={14} />}
+                                    label={reuseSeedStrings[language].random}
+                                    onClick={() => handleAction(() => actions.reusePrompt?.(song, 'random'))}
+                                />
+                            </>
                         )}
                         {actions.reusePrompt && typeof (song.generationParams as Record<string, unknown> | undefined)?.abc === 'string' && (
                             <MenuItem

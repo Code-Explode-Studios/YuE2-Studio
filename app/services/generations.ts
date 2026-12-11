@@ -226,7 +226,9 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
 
   // a card stays until the library holds its song, so its row is never empty
   const waiting = useMemo(() => stillWaiting(cards, madeOf, rowsOfJob), [cards, madeOf, rowsOfJob]);
-  const following = waiting.filter(entry => entry.jobId && entry.isGenerating).length;
+  const following = new Set(cards.filter(entry => entry.jobId && entry.isGenerating).map(entry => entry.jobId)).size;
+  // A batch is one job, not one job per track; pending submissions also occupy a queue slot.
+  const activeJobCount = new Set(cards.filter(entry => entry.isGenerating).map(entry => entry.jobId ?? entry.id)).size;
 
   const noteError = useEffectEvent((message: string) => notify(`${t('songNote')}: ${message}`, 'error'));
   // The service files each take as it imports it, so the library usually
@@ -662,7 +664,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
 
   return {
     songs,
-    activeJobCount: following,
+    activeJobCount,
     queueBusy: cards.some(entry => entry.isGenerating) || (jobs.data?.length ?? 0) > 0,
     isGenerating: waiting.some(entry => entry.isGenerating),
     generationPaused,

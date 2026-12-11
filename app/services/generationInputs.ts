@@ -12,3 +12,15 @@ export function pinnedGenerationSeed(value: unknown): number | undefined {
   const seed = Number(value);
   return Number.isSafeInteger(seed) && seed >= 0 ? seed : undefined;
 }
+
+export type ReuseSeedMode = 'same' | 'random';
+
+/** A new performance keeps the prompt and score but does not replay fixed audio codes. */
+export function reuseGenerationSettings(settings: Record<string, unknown>, mode: ReuseSeedMode = 'same'): Record<string, unknown> {
+  if (mode === 'same') return { ...settings };
+  const fresh = { ...settings };
+  delete fresh.seed;
+  delete fresh.lm_seed;
+  delete fresh.semantic_tokens;
+  return fresh;
+}

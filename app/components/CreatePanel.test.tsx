@@ -203,7 +203,7 @@ afterEach(() => {
 
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 
-type PanelProps = Pick<React.ComponentProps<typeof CreatePanel>, 'musicEngine' | 'onMusicEngineChange' | 'onOpenEngines' | 'onCancelJob' | 'activeJobCount' | 'queueBusy'> & Partial<Pick<React.ComponentProps<typeof CreatePanel>, 'playlists' | 'playlistId' | 'onChoosePlaylist'>> & { initialData?: { song: Song; timestamp: number } | null; visible?: boolean; request?: React.ComponentProps<typeof CreatePanel>['request']; onGenerate?: (request: YueRequest) => void };
+type PanelProps = Pick<React.ComponentProps<typeof CreatePanel>, 'musicEngine' | 'onMusicEngineChange' | 'onOpenEngines' | 'onCancelJob' | 'activeJobCount' | 'queueBusy'> & Partial<Pick<React.ComponentProps<typeof CreatePanel>, 'playlists' | 'playlistId' | 'onChoosePlaylist'>> & { initialData?: React.ComponentProps<typeof CreatePanel>['initialData']; visible?: boolean; request?: React.ComponentProps<typeof CreatePanel>['request']; onGenerate?: (request: YueRequest) => void };
 function ScoreQueueTestPanel(props: PanelProps) {
   const queueBusy = props.queueBusy ?? Boolean(props.activeJobCount);
   const queuedScoreComposition = useScoreCompositionQueue(queueBusy, true);
@@ -646,20 +646,19 @@ it('queues the other five readings with exactly one score and one pair of seeds'
 it('uses explicit controls for the YuE2 engine and follows the shared paused state', async () => {
   act(() => root.render(panel({ onMusicEngineChange: vi.fn() })));
   await flush();
-  openModelSettings();
-  click(buttonNamed('Pause YuE2 engine')!);
+  click(buttonNamed('Stop YuE2 engine')!);
   await flush();
   expect(fetch).toHaveBeenCalledWith('/engine/pause', { method: 'POST' });
 
   enginePaused = true;
   act(() => root.render(panel({})));
-  expect(host.textContent).toContain('YuE2 engine paused');
-  click(buttonNamed('Resume YuE2 engine')!);
+  expect(host.textContent).toContain('YuE2 engine stopped');
+  click(buttonNamed('Start YuE2 engine')!);
   await flush();
   expect(fetch).toHaveBeenCalledWith('/engine/resume', { method: 'POST' });
 
   act(() => root.render(panel({ musicEngine: 'openrouter' })));
-  expect(buttonNamed('Resume YuE2 engine')).toBeUndefined();
+  expect(buttonNamed('Start YuE2 engine')).toBeUndefined();
 });
 
 it.each([null, 'singer.index'])('snapshots the automatic voice replacement with index %s', async indexName => {
@@ -811,12 +810,13 @@ describe('pauses between repeated generations (#261)', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('hides the pause while the mode is off and shows the run only after Create', () => {
+  it('hides the pause while the mode is off and shows an armed state before Create', () => {
     click(foreverSwitch());
     expect(document.querySelector('[role="group"][aria-label="Pause"]')).toBeNull();
     click(foreverSwitch());
     expect(document.querySelector('[role="group"][aria-label="Pause"]')).not.toBeNull();
-    expect(host.textContent).not.toContain('Without stopping');
+    expect(host.textContent).toContain('Continuous generation armed');
+    expect(buttonNamed('Stop')).toBeDefined();
     click(buttonNamed('create')!);
     expect(host.textContent).toContain('Without stopping');
   });
@@ -4700,4 +4700,22 @@ describe('the Create button', () => {
       .find(button => button.textContent?.includes('Into playlist'));
     expect(picker?.textContent).toContain('Don’t add');
   });
+});
+
+it('makes the random seed choice visible and reuses either saved or fresh seeds', async () => {
+  const song = { id: 'seed-test', title: 'Seed test', ditModel: 'yue2-cpp', style: 'folk', lyrics: '', generationParams: { seed: 0, lm_seed: 42 } } as Song;
+  act(() => root.render(panel({ initialData: { song, timestamp: 1, seedMode: 'same' } })));
+  await flush();
+  const random = () => host.querySelector('[role="switch"][aria-label="randomizeSeed"]');
+  expect(random()?.getAttribute('aria-checked')).toBe('false');
+  click(buttonNamed('create')!);
+  expect(sent.at(-1)).toMatchObject({ seed: 0, lm_seed: 42 });
+  act(() => root.render(panel({ initialData: { song, timestamp: 2, seedMode: 'random' } })));
+  await flush();
+  expect(random()?.getAttribute('aria-checked')).toBe('true');
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    click(buttonNamed('create')!);
+    expect(sent.at(-1)).toMatchObject({ seed: 0x80000000, lm_seed: 0x80000000 });
+  } finally { vi.restoreAllMocks(); }
 });

@@ -97,7 +97,8 @@ import { Switch } from './kit/Switch';
 import { UnitField } from './kit/UnitField';
 import { FIELD_CONTROL, FIELD_HINT_TEXT, FIELD_LABEL, FieldError, FieldLabel } from './kit/FieldLabel';
 import { generationHint, randomSeedPlaceholder } from '../i18n/generationHints';
-import { generationCount, pinnedGenerationSeed } from '../services/generationInputs';
+import { generationCount, pinnedGenerationSeed, reuseGenerationSettings, type ReuseSeedMode } from '../services/generationInputs';
+import { reuseSeedStrings } from '../i18n/songMenu';
 import { SecondaryButton } from './kit/Buttons';
 import { Select } from './kit/Select';
 import { Segments } from './kit/Segments';
@@ -134,6 +135,7 @@ export type CreateRequest =
 interface CreatePanelProps {
   onGenerate: (request: YueRequest) => void;
   onCancelJob?: (jobId: string) => Promise<void>;
+  onCancelAll?: () => void;
   musicEngine?: MusicEngine;
   onMusicEngineChange?: (engine: MusicEngine) => void;
   onOpenEngines?: (engine: MusicEngine | 'updates') => void;
@@ -142,7 +144,7 @@ interface CreatePanelProps {
   activeJobCount?: number;
   queueBusy?: boolean;
   queuedScoreComposition: React.RefObject<(() => void) | null>;
-  initialData?: { song: Song; timestamp: number } | null;
+  initialData?: { song: Song; timestamp: number; seedMode?: ReuseSeedMode } | null;
   request?: CreateRequest | null;
   playlists: Playlist[];
   onCreatePlaylist: (name: string, description: string) => Promise<Playlist | null>;
@@ -602,7 +604,7 @@ function goToField(field?: string): boolean {
   return true;
 }
 
-export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJob, musicEngine = 'local', onMusicEngineChange, onOpenEngines, isGenerating, generationPaused = false, activeJobCount = 0, queueBusy = isGenerating || activeJobCount > 0, queuedScoreComposition, initialData, request, playlists, onCreatePlaylist, playlistId, onChoosePlaylist }) => {
+export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJob, onCancelAll, musicEngine = 'local', onMusicEngineChange, onOpenEngines, isGenerating, generationPaused = false, activeJobCount = 0, queueBusy = isGenerating || activeJobCount > 0, queuedScoreComposition, initialData, request, playlists, onCreatePlaylist, playlistId, onChoosePlaylist }) => {
   const { t, language, songCount } = useI18n();
   const createLocale = createTextStrings[language];
   const cfgScaleLabel = language === 'en' ? t('cfgScale') : createLocale.createCfgScale;
@@ -1559,8 +1561,6 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
       {speedProfile && <CreateSpeedReference profile={speedProfile} id={speedReferenceId} />}
     </div>}
     <div className="flex flex-wrap items-center gap-3 border-t border-zinc-200 pt-2 dark:border-white/10">
-      {yue && !serviceDown && setup?.ready && <SecondaryButton disabled={engineAction || generationPaused || queueBusy} onClick={() => void changeEnginePause()}>
-        {enginePaused ? engineControl.resume : engineControl.pause}</SecondaryButton>}
       {onOpenEngines && <button type="button" className="min-h-6 text-xs font-medium text-zinc-500 hover:text-pink-600 dark:text-zinc-400"
         onClick={() => onOpenEngines(musicEngine)}>{enginePageStrings[language][0]} ↗</button>}
     </div>
@@ -1784,7 +1784,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     cancelCoverRead();
     setFileProblem(null);
     const song = initialData.song;
-    const settings = (song.generationParams ?? {}) as Record<string, unknown>;
+    const settings = reuseGenerationSettings((song.generationParams ?? {}) as Record<string, unknown>, initialData.seedMode);
     if (isProfileMusicEngine(song.ditModel) || song.ditModel === 'openrouter') {
       if (isProfileMusicEngine(song.ditModel)) {
         if (song.ditModel === 'acestep-cpp') {
@@ -2770,7 +2770,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     if (nameFilled) { setName(''); setNameFilled(false); }
   };
   const repeat = useEffectEvent((snapshot: YueRequest) => {
-    if (foreverRequest.current !== snapshot || pairKey(snapshot.music_source) !== currentPairKey) return;
+    if (foreverRequest.current !== snapshot || pairKey(snapshot.music_source) !== currentPairKey || generationPaused || (yue && enginePaused)) return;
     const randomSeed = () => Math.floor(Math.random() * 0x100000000);
     onGenerate({
       ...snapshot,
@@ -2781,14 +2781,14 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
   const repeatWaitingForIdle = !yue && queueBusy;
   useEffect(() => {
     const snapshot = foreverRequest.current;
-    if (!forever || cloud || !modelReady || !snapshot || pauseMode !== 'none' || activeJobCount >= 2 || repeatWaitingForIdle) return;
+    if (!forever || cloud || !modelReady || !snapshot || generationPaused || (yue && enginePaused) || pauseMode !== 'none' || activeJobCount >= 2 || repeatWaitingForIdle) return;
     repeat(snapshot);
-  }, [forever, activeJobCount, modelReady, cloud, pauseMode, repeatWaitingForIdle]);
+  }, [forever, activeJobCount, modelReady, cloud, pauseMode, repeatWaitingForIdle, generationPaused, yue, enginePaused]);
 
   const nextPause = useEffectEvent(() => generationPauseMs(pauseMode, pauseStart, pauseEnd));
   useEffect(() => {
     const snapshot = foreverRequest.current;
-    if (!forever || cloud || !modelReady || !snapshot || pauseMode === 'none' || queueBusy) return;
+    if (!forever || cloud || !modelReady || !snapshot || generationPaused || (yue && enginePaused) || pauseMode === 'none' || queueBusy) return;
     const wait = nextPause();
     if (wait === null) return;
     const cancel = afterGenerationPause(wait, () => {
@@ -2801,7 +2801,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
       if (cancelPause.current === cancel) cancelPause.current = null;
       setPauseSeconds(null);
     };
-  }, [forever, foreverStarted, modelReady, cloud, queueBusy, pauseMode]);
+  }, [forever, foreverStarted, modelReady, cloud, queueBusy, pauseMode, generationPaused, yue, enginePaused]);
 
   /** An instrumental: the score - the form's, or one written now - with its voice moved to the
    *  instrument, and the lyrics' section tags without their words, so nothing is left to sing. */
@@ -3611,6 +3611,12 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             </PickerPill>}
           </div>}
 
+          {yue && !serviceDown && setup?.ready && <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-zinc-500">{enginePaused ? engineControl.paused : ready ? t('engineReady') : unavailableTitle}</span>
+            <SecondaryButton disabled={engineAction || (!enginePaused && (generationPaused || queueBusy))} onClick={() => void changeEnginePause()}>
+              {enginePaused ? engineControl.resume : engineControl.pause}
+            </SecondaryButton>
+          </div>}
           {onMusicEngineChange && !(yue && setup?.engine_error) && (pair.sending || pair.error || (pair.matching && pair.status
             && (pair.busy || pair.status.stage === 'error' || (pair.status.stage === 'needs_install' && !native.profile?.installable && !yue)))) && (
             <div className="space-y-2 text-xs">
@@ -4409,17 +4415,6 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
                 onChange={setSynthBatch}
               />
               <p className="text-[11px] leading-4 text-zinc-500">{tt('variationsExplain')}</p>
-              <Switch checked={randomizeSeed} onChange={setRandomizeSeed} label={t('randomizeSeed')} />
-              {!randomizeSeed && (
-                <div className="grid grid-cols-2 gap-2">
-                  <Field label={tt('lmSeedYue')}>
-                    <input value={lmSeed} onChange={event => setLmSeed(event.target.value)} placeholder="-1" inputMode="numeric" className={CONTROL} />
-                  </Field>
-                  <Field label={tt('noiseSeed')}>
-                    <input value={seed} onChange={event => setSeed(event.target.value)} placeholder="-1" inputMode="numeric" className={CONTROL} />
-                  </Field>
-                </div>
-              )}
               {totalTracks > 1 && (
                 <p className="text-[11px] text-zinc-500">{t('renderCountPrefix')} <b className="text-zinc-700 dark:text-zinc-200">{totalTracks}</b></p>
               )}
@@ -4623,11 +4618,25 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
           onClose={() => setNewPlaylistOpen(false)}
           onCreate={(name, description) => void onCreatePlaylist(name, description).then(playlist => { if (playlist) choosePlaylist(playlist.id); })}
         />
-        {forever && foreverStarted && <div role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-pink-300/50 bg-pink-500/5 px-3 py-1.5 text-xs dark:border-pink-500/25">
+        {yue && <div className="mb-2 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Switch checked={randomizeSeed} onChange={setRandomizeSeed} label={t('randomizeSeed')} />
+            <span className="text-xs tabular-nums text-zinc-500">{t('renderCountPrefix')} {totalTracks}</span>
+            {totalTracks > 1 && <SecondaryButton onClick={() => { setLmBatch(''); setSynthBatch(''); }}>{reuseSeedStrings[language].single}</SecondaryButton>}
+          </div>
+          {!randomizeSeed && <div className="grid grid-cols-2 gap-2">
+            <Field label={tt('lmSeedYue')}><input aria-label={tt('lmSeedYue')} value={lmSeed} onChange={event => setLmSeed(event.target.value)} placeholder="-1" inputMode="numeric" className={CONTROL} /></Field>
+            <Field label={tt('noiseSeed')}><input aria-label={tt('noiseSeed')} value={seed} onChange={event => setSeed(event.target.value)} placeholder="-1" inputMode="numeric" className={CONTROL} /></Field>
+          </div>}
+        </div>}
+        {forever && <div role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-pink-300/50 bg-pink-500/5 px-3 py-1.5 text-xs dark:border-pink-500/25">
           {queueBusy ? <Loader2 size={13} className="shrink-0 animate-spin text-pink-500" aria-hidden /> : <Repeat size={13} className="shrink-0 text-pink-500" aria-hidden />}
-          <span className="min-w-0 flex-1 truncate font-medium">{pauseText.foreverShort}{pauseSeconds !== null && !queueBusy
+          <span className="min-w-0 flex-1 truncate font-medium">{foreverStarted ? pauseText.foreverShort : reuseSeedStrings[language].armed}{pauseSeconds !== null && !queueBusy
             && <> · <span role="timer" className="tabular-nums">{pauseText.countdown.replace('{time}', formatGenerationCountdown(pauseSeconds))}</span></>}</span>
           <SecondaryButton onClick={() => stopForever()}>{pauseText.stop}</SecondaryButton>
+        </div>}
+        {queueBusy && onCancelAll && <div className="mb-2 flex justify-end">
+          <SecondaryButton onClick={() => { stopForever(); onCancelAll(); }}>{t('cancelAll')}</SecondaryButton>
         </div>}
         <PickerPill className="mb-2" align="left" label={createText.intoPlaylist}
           status={<ListMusic size={15} className={`shrink-0 ${chosenPlaylistName ? 'text-pink-500' : 'text-zinc-500'}`} aria-hidden />}
