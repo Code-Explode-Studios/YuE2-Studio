@@ -97,6 +97,7 @@ import { Switch } from './kit/Switch';
 import { UnitField } from './kit/UnitField';
 import { FIELD_CONTROL, FIELD_HINT_TEXT, FIELD_LABEL, FieldError, FieldLabel } from './kit/FieldLabel';
 import { generationHint, randomSeedPlaceholder } from '../i18n/generationHints';
+import { generationCount, pinnedGenerationSeed } from '../services/generationInputs';
 import { SecondaryButton } from './kit/Buttons';
 import { Select } from './kit/Select';
 import { Segments } from './kit/Segments';
@@ -1720,7 +1721,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
   };
 
   /** Fills the form from a stored request: a reused track, a file, an example. */
-  const applyRequest = useCallback((request: Record<string, unknown>, title?: string, coverTitle?: string) => {
+  const applyRequest = useCallback((request: Record<string, unknown>, title?: string, coverTitle?: string, restoreBatch = false) => {
     cancelCoverRead();
     composeRun.current?.abort();
     setFileProblem(null);
@@ -1743,17 +1744,17 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
       ? coverTitle ? { title: coverTitle } : { songId: request.cover_of } : null);
     setCot(request.cot === 'full' || request.cot === 'melody' || request.cot === 'off' ? request.cot : '');
     setDuration(durationAfterLoad(Number(request.duration ?? request.duration_seconds), keptCreateDuration(), MAX_DURATION_SECONDS));
-    setLmBatch('');
-    setSynthBatch('');
+    // A prompt file restores its batch; reusing a single song still starts at one.
+    setLmBatch(restoreBatch ? asText(request.lm_batch_size) : '');
+    setSynthBatch(restoreBatch ? asText(request.synth_batch_size) : '');
     setSteps(asText(request.steps));
     setSolver(request.solver === 'ab2' || request.solver === 'midpoint' ? request.solver : '');
     setCfgScale(typeof request.cfg_scale === 'number' && request.cfg_scale >= 0 ? String(request.cfg_scale) : '');
-    const safeSeed = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : '');
-    const storedLmSeed = safeSeed(request.lm_seed);
-    const storedSeed = safeSeed(request.seed);
-    setLmSeed(storedLmSeed === '-1' ? '' : storedLmSeed);
-    setSeed(storedSeed === '-1' ? '' : storedSeed);
-    setRandomizeSeed(!((storedLmSeed && storedLmSeed !== '-1') || (storedSeed && storedSeed !== '-1')));
+    const storedLmSeed = pinnedGenerationSeed(request.lm_seed);
+    const storedSeed = pinnedGenerationSeed(request.seed);
+    setLmSeed(storedLmSeed === undefined ? '' : String(storedLmSeed));
+    setSeed(storedSeed === undefined ? '' : String(storedSeed));
+    setRandomizeSeed(storedLmSeed === undefined && storedSeed === undefined);
     setSemanticTokens(typeof request.semantic_tokens === 'string' ? request.semantic_tokens : '');
     setCompositionTitle(title || '');
     setAbcSampling(samplingText(request.abc_sampling));
@@ -2028,11 +2029,10 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     if (cot) request.cot = cot;
     const durationValue = numberOrUndefined(duration);
     if (durationValue !== undefined) request.duration_seconds = Math.min(Math.max(durationValue, 1), MAX_DURATION_SECONDS);
-    const lmBatchValue = numberOrUndefined(lmBatch);
-    // a count kept from a time the engine took more songs a request is cut to what it takes now
-    if (lmBatchValue !== undefined) request.lm_batch_size = Math.min(lmBatchValue, Math.max(maxBatch, 1));
-    const synthBatchValue = numberOrUndefined(synthBatch);
-    if (synthBatchValue !== undefined) request.synth_batch_size = synthBatchValue;
+    // Keep the submitted count, slider and displayed total in agreement, even
+    // when the configured maximum changes or an imported prompt is out of range.
+    if (lmBatch.trim()) request.lm_batch_size = generationCount(lmBatch, maxBatch);
+    if (synthBatch.trim()) request.synth_batch_size = generationCount(synthBatch, 9);
     const stepsValue = numberOrUndefined(steps);
     if (stepsValue !== undefined) request.steps = stepsValue;
     if (solver) request.solver = solver;
@@ -2042,11 +2042,10 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     // exact track: the engine's own random draw is 64-bit and does not survive
     // a JavaScript number.
     const randomSeed = () => Math.floor(Math.random() * 0x100000000);
-    const lmSeedValue = randomizeSeed ? undefined : numberOrUndefined(lmSeed);
-    const seedValue = randomizeSeed ? undefined : numberOrUndefined(seed);
-    const pinned = (value: number | undefined) => value !== undefined && value >= 0;
-    if (!forFile || pinned(lmSeedValue)) request.lm_seed = pinned(lmSeedValue) ? lmSeedValue : randomSeed();
-    if (!forFile || pinned(seedValue)) request.seed = pinned(seedValue) ? seedValue : randomSeed();
+    const lmSeedValue = randomizeSeed ? undefined : pinnedGenerationSeed(lmSeed);
+    const seedValue = randomizeSeed ? undefined : pinnedGenerationSeed(seed);
+    if (!forFile || lmSeedValue !== undefined) request.lm_seed = lmSeedValue ?? randomSeed();
+    if (!forFile || seedValue !== undefined) request.seed = seedValue ?? randomSeed();
     if (semanticTokens.trim()) request.semantic_tokens = semanticTokens.trim();
     if (!forFile && mode === 'cover' && coverSongId && request.abc) request.cover_of = coverSongId;
     if (musicEngine === 'local' && mode !== 'cover' && backingSongId) request.backing_song_id = backingSongId;
@@ -2080,7 +2079,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
       const text = await file.text();
       if (read !== promptRead.current) return;
       const parsed = parseRequestFile(file.name, text);
-      applyRequest(parsed, requestFileTitle(file.name, parsed));
+      applyRequest(parsed, requestFileTitle(file.name, parsed), undefined, true);
       setFileProblem(null);
       setError(null);
     } catch {
@@ -2264,12 +2263,12 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
   const writeScoreAlone = (signal: AbortSignal, opening?: string) => {
     if (!ready) throw new Error(unavailableHint);
     if (!style.trim() && !lyrics.trim()) throw new Error(tt('styleOrLyricsRequired'));
-    const pinned = randomizeSeed ? undefined : numberOrUndefined(lmSeed);
+    const pinned = randomizeSeed ? undefined : pinnedGenerationSeed(lmSeed);
     return composeScore({
       style: finishedStyle(style),
       lyrics: lyrics.replace(/\r\n?/g, '\n').trim(),
       cot: effectiveCot,
-      lmSeed: pinned !== undefined && pinned >= 0 ? pinned : undefined,
+      lmSeed: pinned,
       abcSampling: samplingFrom(abcSampling),
       harmony: harmonyFrom(harmony, lyrics),
       opening,
@@ -2304,7 +2303,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
         replaceScore(completed, true);
         setScoreOpening(false);
       } else {
-        const pinned = randomizeSeed ? undefined : numberOrUndefined(lmSeed);
+        const pinned = randomizeSeed ? undefined : pinnedGenerationSeed(lmSeed);
         const choices = await composePlans({
           style: finishedStyle(style), lyrics: lyrics.replace(/\r\n?/g, '\n').trim(), cot: effectiveCot,
           lmSeed: pinned, abcSampling: samplingFrom(abcSampling), harmony: harmonyFrom(harmony, lyrics), count: count ?? variantCount,
@@ -3190,8 +3189,8 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     return { text: 'Pressed Create. studio_status shows the new job; if the form refused, create_form_get says why under error.' };
   });
 
-  const songs = numberOrUndefined(lmBatch) ?? 1;
-  const variations = numberOrUndefined(synthBatch) ?? 1;
+  const songs = generationCount(lmBatch, maxBatch);
+  const variations = generationCount(synthBatch, 9);
   const totalTracks = songs * variations;
   const durationFallback = Number(defaults.duration ?? DEFAULT_AUTO_DURATION_SECONDS);
   const formatDuration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
@@ -4391,7 +4390,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             <div className="mt-4 space-y-3 border-t border-zinc-100 pt-4 dark:border-white/5">
               <SliderField
                 label={tt('songsPerRequest')}
-                value={lmBatch}
+                value={lmBatch.trim() ? String(songs) : ''}
                 fallback={1}
                 min={1}
                 max={Math.max(maxBatch, 1)}
@@ -4402,7 +4401,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
               <p className="text-[11px] leading-4 text-zinc-500">{tt('songsPerRequestExplain')}{maxBatch <= 1 && ` ${tt('songsPerRequestHint')}`}</p>
               <SliderField
                 label={t('variationsBatch')}
-                value={synthBatch}
+                value={synthBatch.trim() ? String(variations) : ''}
                 fallback={1}
                 min={1}
                 max={9}

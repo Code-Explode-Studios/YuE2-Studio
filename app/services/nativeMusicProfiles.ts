@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { MusicEngine, NativeMusicEngine, ProfileMusicEngine, YueRequest } from '../types';
 import { apiUrl } from './apiBase';
+import { pinnedGenerationSeed } from './generationInputs';
 import type { InstalledAdapter } from './adapters';
 
 export const nativeEngines = { 'minimaxmusic-cpp': 'MiniMax Music3', 'acestep-cpp': 'ACE-Step', hotstep: 'HOT-Step' } as const;
@@ -86,8 +87,8 @@ function optionalNumber(value?: string): number | undefined {
 export function nativeGenerationSettings(engine: ProfileMusicEngine, settings: Settings): Partial<YueRequest> {
   const duration = optionalNumber(settings.duration_seconds);
   const steps = optionalNumber(settings.steps);
-  const seed = optionalNumber(settings.seed);
-  const lmSeed = optionalNumber(settings.lm_seed);
+  const seed = pinnedGenerationSeed(settings.seed);
+  const lmSeed = pinnedGenerationSeed(settings.lm_seed);
   const guidance = optionalNumber(settings.guidance_scale);
   const miniMax = engine === 'minimaxmusic-cpp';
   const minimax = Object.fromEntries(miniMaxSampling.flatMap(key => {
