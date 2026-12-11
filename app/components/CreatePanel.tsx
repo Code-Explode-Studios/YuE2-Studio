@@ -4405,16 +4405,6 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
                 disabled={maxBatch <= 1}
               />
               <p className="text-[11px] leading-4 text-zinc-500">{tt('songsPerRequestExplain')}{maxBatch <= 1 && ` ${tt('songsPerRequestHint')}`}</p>
-              <SliderField
-                label={t('variationsBatch')}
-                value={synthBatch.trim() ? String(variations) : ''}
-                fallback={1}
-                min={1}
-                max={9}
-                step={1}
-                onChange={setSynthBatch}
-              />
-              <p className="text-[11px] leading-4 text-zinc-500">{tt('variationsExplain')}</p>
               {totalTracks > 1 && (
                 <p className="text-[11px] text-zinc-500">{t('renderCountPrefix')} <b className="text-zinc-700 dark:text-zinc-200">{totalTracks}</b></p>
               )}
@@ -4425,11 +4415,17 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             <SamplingSelector stage="abc_sampling" value={abcSampling} onChange={setAbcSampling} strings={yueSamplingStrings[language]} />
             <SamplingSelector stage="semantic_sampling" value={semanticSampling} onChange={setSemanticSampling} strings={yueSamplingStrings[language]} />
           </div>
-          <div>
-            <button type="button" className={CHIP} disabled={!canVary} onClick={createVariations}>
-              {yueSamplingStrings[language].batch} ({variationChoices.length})
-            </button>
-            <p className="mt-1 text-[11px] text-zinc-500">{yueSamplingStrings[language].hint}</p>
+          <div className="rounded-xl border border-zinc-200 bg-white p-3 dark:border-white/5 dark:bg-suno-card">
+              <SliderField
+                label={t('variationsBatch')}
+                value={synthBatch.trim() ? String(variations) : ''}
+                fallback={1}
+                min={1}
+                max={9}
+                step={1}
+                onChange={setSynthBatch}
+              />
+              <p className="text-[11px] leading-4 text-zinc-500">{tt('variationsExplain')}</p>
           </div>
 
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-white/5 dark:bg-suno-card">
@@ -4444,6 +4440,12 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             </button>
             {showAdvanced && (
               <div className="space-y-4 border-t border-zinc-100 p-3 dark:border-white/5">
+          <div>
+            <button type="button" className={CHIP} disabled={!canVary} onClick={createVariations}>
+              {yueSamplingStrings[language].batch} ({variationChoices.length})
+            </button>
+            <p className="mt-1 text-[11px] text-zinc-500">{yueSamplingStrings[language].hint}</p>
+          </div>
                 <Stage title={tt('stageScoreSampling')} hint={tt('stageScoreSamplingHint')}>
                   <div className="mb-3">
                     <SliderField label={engineParityLabels[language].transpose} value={transpose} fallback={0} min={-24} max={24} step={1}

@@ -630,6 +630,8 @@ it('queues the other five readings with exactly one score and one pair of seeds'
   act(() => root.render(panel({ request: { id: 1, kind: 'score', abc, lyrics: 'one line' } })));
   await flush();
   chooseOption('Performance', 'Tight');
+  const existing = buttonNamed('Create variations (5)');
+  if (!existing) click(buttonNamed('advanced')!);
   const button = buttonNamed('Create variations (5)')!;
   expect(button.disabled).toBe(false);
   click(button);
@@ -4703,7 +4705,7 @@ describe('the Create button', () => {
 });
 
 it('makes the random seed choice visible and reuses either saved or fresh seeds', async () => {
-  const song = { id: 'seed-test', title: 'Seed test', ditModel: 'yue2-cpp', style: 'folk', lyrics: '', generationParams: { seed: 0, lm_seed: 42 } } as Song;
+  const song = { id: 'seed-test', title: 'Seed test', ditModel: 'yue2-cpp', style: 'folk', lyrics: '', generationParams: { seed: 0, lm_seed: 42, abc: 'X:1\nK:C\nCDEF|', cot: 'melody' } } as Song;
   act(() => root.render(panel({ initialData: { song, timestamp: 1, seedMode: 'same' } })));
   await flush();
   const random = () => host.querySelector('[role="switch"][aria-label="randomizeSeed"]');
@@ -4717,5 +4719,7 @@ it('makes the random seed choice visible and reuses either saved or fresh seeds'
   try {
     click(buttonNamed('create')!);
     expect(sent.at(-1)).toMatchObject({ seed: 0x80000000, lm_seed: 0x80000000 });
+    expect(sent.at(-1)).not.toHaveProperty('abc');
+    expect(sent.at(-1)).not.toHaveProperty('semantic_tokens');
   } finally { vi.restoreAllMocks(); }
 });

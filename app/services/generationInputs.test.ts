@@ -23,6 +23,12 @@ describe('generation inputs', () => {
 it('reuses the same seed, including zero, without changing the saved song', () => {
   const saved = { seed: 0, lm_seed: 42, abc: 'score', semantic_tokens: 'audio codes', style: 'folk' };
   expect(reuseGenerationSettings(saved, 'same')).toEqual(saved);
-  expect(reuseGenerationSettings(saved, 'random')).toEqual({ abc: 'score', style: 'folk' });
+  expect(reuseGenerationSettings(saved, 'random')).toEqual({ style: 'folk' });
   expect(saved).toEqual({ seed: 0, lm_seed: 42, abc: 'score', semantic_tokens: 'audio codes', style: 'folk' });
+});
+
+it('keeps prompt and generation options but releases the old composition for random reuse', () => {
+  const saved = { style: 'folk', lyrics: 'new dawn', cot: 'melody', abc: 'X:1', abc_continue: true, transpose: 3, seed: 1, lm_seed: 2, semantic_tokens: 'old', steps: 32 };
+  expect(reuseGenerationSettings(saved, 'random')).toEqual({ style: 'folk', lyrics: 'new dawn', cot: 'melody', steps: 32 });
+  expect(reuseGenerationSettings(saved, 'same')).toEqual(saved);
 });

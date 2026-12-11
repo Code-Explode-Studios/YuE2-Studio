@@ -157,6 +157,7 @@ const createDragPreview = (element: HTMLElement) => {
 
 /** A generation's card rather than a song: being made, or stopped and waiting to be cleared. */
 export const isCard = (song: Song) => Boolean(song.isGenerating) || song.stage === 'cancelled' || song.stage === 'failed';
+export const isEndedCard = (song: Song) => !song.isGenerating && (song.stage === 'cancelled' || song.stage === 'failed');
 
 export const SongList: React.FC<SongListProps> = ({
     songs,
@@ -381,12 +382,13 @@ export const SongList: React.FC<SongListProps> = ({
 
     // what a selection can reach is what is on screen: folded stems are not
     const selectableSongs = useMemo(
-        () => listedSongs.filter(song => !isCard(song)).flatMap(song => [song, ...(openStems.has(song.id) ? stemsOf.get(song.id) ?? [] : [])]),
-        [listedSongs, openStems, stemsOf]
+        () => listedSongs.filter(song => !isCard(song) || (onResetJob && isEndedCard(song))).flatMap(song => [song, ...(openStems.has(song.id) ? stemsOf.get(song.id) ?? [] : [])]),
+        [listedSongs, openStems, stemsOf, onResetJob]
     );
 
     const allSelected = selectableSongs.length > 0 && selectableSongs.every(song => selectedIds.has(song.id));
     const selectedSongs = selectableSongs.filter(song => selectedIds.has(song.id));
+    const selectedIncludesEnded = selectedSongs.some(isEndedCard);
     const allSelectedLiked = selectedSongs.length > 0 && selectedSongs.every(song => likedSongIds.has(song.id));
 
     const leaveSelection = () => {
@@ -396,7 +398,7 @@ export const SongList: React.FC<SongListProps> = ({
     };
     // a click marks one row; with shift, every row from the last one marked
     const toggleSelected = (song: Song, range: boolean) => {
-        if (isCard(song)) return;
+        if (isCard(song) && !(onResetJob && isEndedCard(song))) return;
         const order = selectableSongs.map(entry => entry.id);
         const from = anchorId.current ? order.indexOf(anchorId.current) : -1;
         const to = order.indexOf(song.id);
@@ -471,7 +473,8 @@ export const SongList: React.FC<SongListProps> = ({
             isOwner={ownsSong(user, song)}
             onPlay={play}
             onSelect={() => onSelect(song)}
-            // Clicking the song body always opens its details, even after selecting other songs.
+            // Ended jobs are selectable for cleanup; real song rows still open details.
+            onRowClick={onResetJob && isEndedCard(song) ? range => toggleSelected(song, range) : undefined}
             onOpenOriginal={(() => {
                 const original = song.derived ? songsById.get(song.derived.from) : undefined;
                 return original ? () => onSelect(original) : undefined;
@@ -674,6 +677,7 @@ export const SongList: React.FC<SongListProps> = ({
                                 >
                                     {allSelected ? t('clearAll') : t('selectAll')}
                                 </button>
+                                {!selectedIncludesEnded && <>
                                 {selectedSongs.length === 2 && (
                                     <SecondaryButton
                                         disabled={selectedSongs.some(song => !song.audioUrl)}
@@ -781,6 +785,7 @@ export const SongList: React.FC<SongListProps> = ({
                                         {t('midiForSelected')}
                                     </button>
                                 )}
+                                </>}
                                 {onDeleteMany && <button
                                     onClick={() => {
                                         if (!selectedSongs.length) return;
@@ -1031,7 +1036,7 @@ export const SongItem: React.FC<SongItemProps> = ({
                     }
                 }, 0);
             }}
-            className={`group flex min-w-0 items-center gap-2 rounded-lg border transition-all hover:bg-zinc-100 dark:hover:bg-suno-card sm:gap-4 ${compact ? 'px-2 py-1' : 'p-2'} ${isSelected || isChecked ? 'bg-zinc-100 dark:bg-suno-card border-zinc-200 dark:border-white/10' : 'border-transparent bg-transparent'} ${song.audioUrl && !song.isGenerating ? (onRowClick ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing') : ''}`}
+            className={`group flex min-w-0 items-center gap-2 rounded-lg border transition-all hover:bg-zinc-100 dark:hover:bg-suno-card sm:gap-4 ${compact ? 'px-2 py-1' : 'p-2'} ${isSelected || isChecked ? 'bg-zinc-100 dark:bg-suno-card border-zinc-200 dark:border-white/10' : 'border-transparent bg-transparent'} ${onRowClick ? 'cursor-pointer' : song.audioUrl && !song.isGenerating ? 'cursor-grab active:cursor-grabbing' : ''}`}
         >
             {isSelectionMode && (
                 <button
@@ -1043,8 +1048,8 @@ export const SongItem: React.FC<SongItemProps> = ({
                     className={`w-5 h-5 shrink-0 rounded border flex items-center justify-center transition-all ${isChecked || revealCheckboxes ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'} ${isChecked
                             ? 'bg-pink-600 border-pink-600 text-white'
                             : 'border-zinc-300 dark:border-zinc-600 text-transparent hover:border-zinc-400 dark:hover:border-zinc-500'
-                        } ${isCard(song) ? 'opacity-40 cursor-not-allowed' : ''}`}
-                    disabled={isCard(song)}
+                        } ${isCard(song) && !(isEndedCard(song) && onResetJob) ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    disabled={isCard(song) && !(isEndedCard(song) && onResetJob)}
                     aria-pressed={isChecked}
                     aria-label={`${isChecked ? 'Deselect' : 'Select'} ${song.title}`}
                 >
@@ -1356,9 +1361,10 @@ export const SongItem: React.FC<SongItemProps> = ({
                         )}
                         <button
                             onClick={(e) => { e.stopPropagation(); onResetJob(); }}
-                            className="text-[10px] text-zinc-500 hover:text-red-400 transition-colors font-sans"
+                            type="button" aria-label={t('removeGeneration')} title={t('removeGeneration')}
+                            className="rounded p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400 transition-colors"
                         >
-                            {t('removeGeneration')}
+                            <Trash2 size={15} aria-hidden />
                         </button>
                     </div>
                 ) : song.stage === 'cancelled' && onResetJob ? (
@@ -1366,9 +1372,10 @@ export const SongItem: React.FC<SongItemProps> = ({
                         <span className="text-red-400 text-[10px] font-sans" title={song.failure}>{t('generationStopped')}</span>
                         <button
                             onClick={(e) => { e.stopPropagation(); onResetJob(); }}
-                            className="text-[10px] text-red-400 hover:text-red-300 transition-colors font-sans font-bold"
+                            type="button" aria-label={t('removeGeneration')} title={t('removeGeneration')}
+                            className="rounded p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-400 transition-colors"
                         >
-                            {t('removeGeneration')}
+                            <Trash2 size={15} aria-hidden />
                         </button>
                     </div>
                 ) : (

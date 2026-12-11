@@ -2,7 +2,7 @@ import { RvcQuickJobs } from './components/RvcQuickJobs';
 import React, { Activity, useState, useEffect, useEffectEvent, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { CreatePanel, type CreateRequest } from './components/CreatePanel';
-import { SongList } from './components/SongList';
+import { SongList, isEndedCard } from './components/SongList';
 import { CompareDialog, type CompareRequest } from './components/CompareDialog';
 import { RightSidebar } from './components/RightSidebar';
 import { Player } from './components/Player';
@@ -1740,6 +1740,15 @@ function AppContent() {
   const handleDeleteSongs = (songsToDelete: Song[]) => {
     if (songsToDelete.length === 0) return;
 
+    const ended = songsToDelete.filter(isEndedCard);
+    const finished = songsToDelete.filter(song => !isEndedCard(song) && !song.isGenerating);
+    const clearEnded = async () => {
+      const ids = [...new Set(ended.map(song => song.jobId || song.id))];
+      await Promise.all(ids.map(id => generations.reset(id)));
+      if (selectedSong && ended.some(song => song.id === selectedSong.id)) setSelectedSong(null);
+    };
+    // Ended jobs are not library songs and must never be sent to the trash API.
+    if (!finished.length) { void clearEnded(); return; }
     const days = setupQuery.data?.trash_days;
     if (days === undefined) {
       showToast(t('serviceUnavailable'), 'error');
@@ -1747,14 +1756,15 @@ function AppContent() {
     }
     const isSingle = songsToDelete.length === 1;
     const title = isSingle ? t('confirmDeleteTitle') : t('confirmDeleteManyTitle');
-    const message = deleteQuestion(t, songsToDelete, days);
+    const message = deleteQuestion(t, finished, days) + (ended.length ? `\n${t('removeGeneration')}: ${ended.length}` : '');
 
     setConfirmDialog({
       title,
       message,
       onConfirm: async () => {
         setConfirmDialog(null);
-        await moveSongsToTrash(songsToDelete);
+        await clearEnded();
+        await moveSongsToTrash(finished);
       },
     });
   };
