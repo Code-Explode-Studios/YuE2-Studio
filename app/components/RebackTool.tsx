@@ -8,7 +8,8 @@ import { saveFile } from '../services/saveFile';
 import { SELF_READ } from '../services/studioQueries';
 import { coversOf } from '../services/toolsSong';
 import type { NativeLibrarySong } from '../types';
-import { StemPlayer } from './StemPlayer';
+import { StemPlayer } from './kit/StemPlayer';
+import { Select } from './kit/Select';
 import { WorkProgress } from './WorkProgress';
 
 /**
@@ -140,16 +141,10 @@ export const RebackTool: React.FC<{
       <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">{t('rebackHint')}</p>
       <p className="mt-2 truncate text-xs text-zinc-500">{songTitle || t('restoreNoSong')}</p>
 
-      <label className="mt-3 block text-xs font-semibold text-zinc-600 dark:text-zinc-300" htmlFor="reback-cover">{t('rebackCover')}</label>
+      <p className="mt-3 text-xs font-semibold text-zinc-600 dark:text-zinc-300">{t('rebackCover')}</p>
       {covers.length > 0 ? (
-        <select
-          id="reback-cover"
-          value={coverId}
-          onChange={event => setCoverId(event.target.value)}
-          className="mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 dark:border-white/10 dark:bg-black/30 dark:text-white"
-        >
-          {covers.map(song => <option key={song.id} value={song.id}>{song.title}</option>)}
-        </select>
+        <Select label={t('rebackCover')} value={coverId} onChange={setCoverId}
+          className="mt-1" options={covers.map(song => ({ value: song.id, label: song.title }))} />
       ) : (
         <p className="mt-1 text-xs leading-5 text-zinc-500 dark:text-zinc-400">{t('rebackNoCover')}</p>
       )}

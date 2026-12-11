@@ -23,6 +23,17 @@ try {
     foreach ($file in @('app\package-lock.json','desktop\package-lock.json','desktop\src-tauri\tauri.conf.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $root $file))) { throw "Repository file missing: $file. Put FAST-BUILD.bat and FULL-BUILD.bat in the repository root." }
     }
+    # Visual Studio's developer shell may not inherit the Rustup path.
+    if (-not (Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
+        $cargoHomes = @($env:CARGO_HOME, (Join-Path $env:USERPROFILE '.cargo')) | Where-Object { $_ }
+        foreach ($cargoHome in $cargoHomes) {
+            $cargoBin = Join-Path $cargoHome 'bin'
+            if (Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe') -PathType Leaf) {
+                $env:Path = "$cargoBin;$env:Path"
+                break
+            }
+        }
+    }
     foreach ($tool in @('node.exe','npm.cmd','cargo.exe','rustc.exe','git.exe')) {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing command: $tool" }
     }
@@ -31,6 +42,22 @@ try {
     $linker = Get-Command 'link.exe' -ErrorAction SilentlyContinue
     if (-not $linker) {
         throw 'MSVC link.exe is not on PATH. Start FAST-BUILD.bat or FULL-BUILD.bat (not the PowerShell script directly). If it still fails, repair Desktop development with C++ in Visual Studio Installer.'
+    }
+    $sdkLibrary = ($env:LIB -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'kernel32.lib')) } | Select-Object -First 1)
+    if (-not $sdkLibrary) {
+        throw 'The x64 Windows SDK import libraries are unavailable (kernel32.lib). Add or repair the Windows SDK in Visual Studio Installer.'
+    }
+    # Use the compiler already selected by VsDevCmd. FLAC expects per-config output directories.
+    if (-not $env:CMAKE_GENERATOR) {
+        if ($env:VSINSTALLDIR) {
+            $bundledNinja = Join-Path $env:VSINSTALLDIR 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+            if (Test-Path -LiteralPath (Join-Path $bundledNinja 'ninja.exe') -PathType Leaf) {
+                $env:Path = "$bundledNinja;$env:Path"
+            }
+        }
+        if (Get-Command ninja.exe -ErrorAction SilentlyContinue) {
+            $env:CMAKE_GENERATOR = 'Ninja Multi-Config'
+        }
     }
     Write-Host "MSVC linker: $($linker.Source)" -ForegroundColor Green
     $branch = (& git branch --show-current).Trim()
@@ -61,16 +88,18 @@ try {
     }
     Ensure-Dependencies 'app'
     Ensure-Dependencies 'desktop'
+    $config = Get-Content -LiteralPath (Join-Path $root 'desktop\src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+    $version = [string]$config.version
     $resourceRoot = Join-Path $root 'desktop\src-tauri\resources'
     $serverExe = Join-Path $resourceRoot 'yue2-cpp\yue-server.exe'
     $vstRoot = Join-Path $resourceRoot 'vst-host'
     if (-not ((Test-Path -LiteralPath $serverExe) -and (Test-Path -LiteralPath $vstRoot))) {
         Write-Host "`nDownloading upstream native runtime (not compiling CUDA/Vulkan engine)..." -ForegroundColor Yellow
         $headers = @{ 'User-Agent'='YuE2-local-builder'; 'Accept'='application/vnd.github+json' }
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/timoncool/YuE2-Studio/releases/latest' -Headers $headers
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/timoncool/YuE2-Studio/releases/tags/v$version" -Headers $headers
         $asset = $release.assets | Where-Object { $_.name -match 'portable.*windows.*x64\.zip$' } | Select-Object -First 1
-        if (-not $asset) { throw 'Latest upstream release has no portable Windows x64 ZIP. Native engine must be staged manually.' }
-        $tempDir = Join-Path $env:TEMP ('yue2-native-' + [guid]::NewGuid().ToString('N'))
+        if (-not $asset) { throw "Upstream v$version has no portable Windows x64 ZIP. Stage the corresponding native runtime manually." }
+        $tempDir = Join-Path $root ('.yue2-native-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
         try {
             $zip = Join-Path $tempDir 'upstream.zip'
@@ -96,13 +125,22 @@ try {
     if (-not (Test-Path -LiteralPath $vstRoot)) { throw "VST host directory missing: $vstRoot" }
     if ($Mode -eq 'Full') {
         Write-Host "[YuE2] Full build: running all frontend tests." -ForegroundColor Yellow
-        Run 'npm.cmd' @('--prefix','app','run','test')
+        Push-Location (Join-Path $root 'app')
+        try { Run 'node.exe' @('./node_modules/vitest/vitest.mjs', 'run') }
+        finally { Pop-Location }
     } else {
         Write-Host '[YuE2] Fast build: skipping the full frontend test suite.' -ForegroundColor Yellow
     }
-    # Tauri's beforeBuildCommand runs npm --prefix ../app run build.
-    # Do NOT build here too: that used to compile the same frontend twice.
+    # Build once in this environment. Tauri's child shell may have a different PATH.
+    Push-Location (Join-Path $root 'app')
+    try {
+        Run 'node.exe' @('../scripts/changelog.mjs')
+        Run 'node.exe' @('./node_modules/vite/bin/vite.js', 'build')
+    } finally {
+        Pop-Location
+    }
     $override = @{
+        build = @{ beforeBuildCommand = $null }
         bundle = @{
             createUpdaterArtifacts = $false
             resources = @{
@@ -110,14 +148,12 @@ try {
                 'resources/vst-host' = 'resources/vst-host'
             }
         }
-        plugins = @{ updater = @{ endpoints = @() } }
+        plugins = @{ updater = $null }
     }
     $override | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $overridePath -Encoding utf8
     Push-Location (Join-Path $root 'desktop')
     try { Run 'npx.cmd' @('tauri','build','--no-bundle','--config',$overridePath) }
     finally { Pop-Location }
-    $config = Get-Content -LiteralPath (Join-Path $root 'desktop\src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
-    $version = [string]$config.version
     $binary = [string]$config.mainBinaryName
     if (-not $binary) { throw 'mainBinaryName is missing from desktop/src-tauri/tauri.conf.json' }
     $exe = Join-Path $root "desktop\src-tauri\target\release\$binary.exe"

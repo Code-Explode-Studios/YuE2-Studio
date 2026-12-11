@@ -25,7 +25,7 @@ const collection: Playlist = {
 vi.mock('../context/I18nContext', () => ({
     useI18n: () => ({ t: (key: string) => key, songCount: (count: number) => String(count), language: 'en' }),
 }));
-vi.mock('../context/SongActionsContext', () => ({ useSongActions: () => ({}), ownsSong: () => true }));
+vi.mock('../context/SongActionsContext', () => ({ useSongActions: () => ({}), ownsSong: () => true, SongActionsProvider: ({ children }: React.PropsWithChildren) => children }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'local-studio' } }) }));
 vi.mock('./SongList', () => ({
     DENSITY_KEY: 'studio.library.density',
@@ -71,6 +71,7 @@ vi.mock('./PlaylistEditor', () => ({
     reorderVisibleCollectionSongs: vi.fn(),
 }));
 vi.mock('./SongDropdownMenu', () => ({ SongDropdownMenu: () => null }));
+vi.mock('./PlaylistTakeComparison', () => ({ PlaylistTakeComparison: () => null }));
 vi.mock('./ConfirmDialog', () => ({ ConfirmDialog: () => null }));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -102,6 +103,9 @@ describe('collection song details', () => {
                 onBack={vi.fn()}
                 onPlaySong={onPlaySong}
                 onSelect={onSelect}
+                onCreateHere={vi.fn()}
+                onReuseHere={vi.fn()}
+                onOpenLibraryTake={vi.fn()}
                 onToggleLike={onToggleLike}
                 onOpenCoverRegen={onOpenCoverRegen}
                 onSongUpdate={onSongUpdate}

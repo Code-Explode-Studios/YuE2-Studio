@@ -53,7 +53,8 @@ describe('RebackTool', () => {
   it('offers only the covers of the chosen track, newest first, and starts with the one chosen', async () => {
     serve({ run: null, separator_ready: true });
     await open();
-    const options = [...document.querySelectorAll('option')].map(option => option.textContent);
+    await click(document.querySelector('[role="combobox"][aria-label="rebackCover"]') ?? undefined);
+    const options = [...document.querySelectorAll('[role="option"]')].map(option => option.textContent);
     expect(options).toEqual(['Cover two', 'Cover one']);
     await click(button('rebackStart'));
     const start = calls.find(call => call.path === '/v1/reback/start');

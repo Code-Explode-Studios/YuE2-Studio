@@ -61,7 +61,7 @@ export const MusicLocationSettings: React.FC = () => {
   return (
     <div className="max-w-xl space-y-4 text-sm">
       <p className="text-zinc-500 dark:text-zinc-400">{t('musicLocationHint')}</p>
-      {!location && !error && <Loader2 size={17} className="animate-spin" aria-label={t('loading')} />}
+      {!location && !error && <Loader2 size={17} className="animate-spin" aria-label={t('modelLoading')} />}
       {location && (
         <>
           <div className="space-y-1 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-white/10 dark:bg-black/20">

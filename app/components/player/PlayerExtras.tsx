@@ -94,7 +94,7 @@ export const PlayerExtras: React.FC<Props> = ({ queue, currentSong, currentTime,
   // Ctrl+M switches the Winamp mode on and off, as in Spotifast
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'm') return;
+      if (djModeOn() || !event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'm') return;
       event.preventDefault();
       if (winampControl()) winampControl()!.leave();
       else if (!winampOn()) setWinampOn(true);
@@ -223,7 +223,8 @@ export const PlayerExtras: React.FC<Props> = ({ queue, currentSong, currentTime,
 
   // ---------------------------------------------------------------- the Winamp mode
   const winampReport = () => {
-    if (winampControl()) return winampControl()!.state();
+    const control = winampControl();
+    if (winampOn() && control) return control.state();
     const settings = winampSettings();
     return { on: false, skin: settings.skin, random_skin: settings.random, double_size: settings.doubleSize, always_on_top: settings.alwaysOnTop, scale: settings.scale, skip_menu: settings.skipMenu };
   };

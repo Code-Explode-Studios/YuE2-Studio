@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useI18n } from '../context/I18nContext';
+import type { ToastAction } from '../components/Toast';
+import { failureStrings } from '../i18n/failures';
+import type { TranslationKey } from '../i18n/translations';
+import { serviceErrorStrings } from '../i18n/ruFixServiceErrors';
 import { songErrorText } from '../i18n/songErrors';
 import type { Song, YueJob, YueProgress, YueRequest } from '../types';
 import { followEngineProgress, stageDetail, type StageClock } from './engineProgress';
-import { mapNativeLibrarySong, setNativeSongNote } from './nativeLibrary';
-import { hubStateChanged, playlistsChanged, queryClient, readJson, updateLibraryPlaylists, updateLibrarySongs, useLibrarySongs } from './studioQueries';
+import { mapNativeLibrarySong } from './nativeLibrary';
+import { hubStateChanged, playlistsChanged, queryClient, readJson, saveGenerationSongNote, updateLibraryPlaylists, updateLibrarySongs, useLibrarySongs } from './studioQueries';
 
 /**
  * The songs being made, as cards in the list. A card follows its engine job
@@ -30,6 +34,7 @@ const STAGE_LABEL: Record<YueProgress['stage'], string> = {
 };
 
 type Notify = (message: string, type: 'success' | 'error' | 'info') => void;
+type JobResponse = YueJob & { error?: string };
 
 
 interface GenerationOptions {
@@ -39,7 +44,7 @@ interface GenerationOptions {
   /** A card became the songs its job made, the first of them in its row. */
   onFinished: (cardId: string, songs: Song[]) => void;
   /** Fired once only after the job completes with songs, not on partial tracks or failures. */
-  onCompleted: (jobId: string, songs: Song[]) => void;
+  onCompleted?: (jobId: string, songs: Song[]) => void;
 }
 
 interface CardFields {
@@ -47,6 +52,7 @@ interface CardFields {
   style?: string;
   lyrics?: string;
   jobId?: string;
+  engineId?: string;
   createdAt?: Date;
   /** The playlist the songs go into. */
   playlistId?: string;
@@ -61,15 +67,17 @@ function takePendingNote(cardId: string, made: Song[], onError: (message: string
   pendingNotes.delete(cardId);
   if (!note || made.length === 0) return undefined;
   const ids = new Set(made.map(song => song.id));
-  for (const song of made) setNativeSongNote(song.id, note).catch((error: Error) => onError(error.message));
+  for (const song of made) saveGenerationSongNote(song.id, note).catch((error: Error) => onError(error.message));
   updateLibrarySongs(songs => songs.map(song => (ids.has(song.id) ? { ...song, note } : song)));
   return note;
 }
 
 function card(id: string, fields: CardFields): Song {
+  const direct = fields.engineId === 'openrouter' || fields.engineId === 'audio.cpp';
   return {
     id,
     jobId: fields.jobId,
+    ditModel: fields.engineId,
     playlistId: fields.playlistId,
     title: fields.title,
     style: fields.style ?? '',
@@ -78,9 +86,32 @@ function card(id: string, fields: CardFields): Song {
     duration: '--:--',
     createdAt: fields.createdAt ?? new Date(),
     isGenerating: true,
-    stage: 'stageWaitingInQueue',
-    tags: ['yue2'],
+    stage: direct ? 'stageGeneratingTrack' : 'stageWaitingInQueue',
+    tags: fields.engineId === 'openrouter' ? ['OpenRouter'] : fields.engineId === 'audio.cpp' ? ['audio.cpp'] : fields.engineId === 'hotstep' ? ['HOT-Step'] : ['yue2'],
   };
+}
+
+/** The progress stream belongs to the local engine and carries no job IDs. */
+export function followsLocalProgress(entry: Song): boolean {
+  return Boolean(entry.isGenerating && entry.jobId && entry.ditModel === 'yue2-cpp' && !entry.jobId.startsWith('signed-'));
+}
+
+function withJobStatus(entry: Song, job: YueJob): Song {
+  const current = job.engine_id && entry.ditModel !== job.engine_id ? { ...entry, ditModel: job.engine_id } : entry;
+  if (followsLocalProgress(current)) return current;
+  if (job.status !== 'queued' && job.status !== 'running') return current;
+  if (current.stage === 'stageStopping') return current;
+  let stage = job.status === 'queued' ? 'stageWaitingInQueue' : 'stageGeneratingTrack';
+  if (job.status === 'running' && job.engine_id === 'audio.cpp') {
+    if (job.phase === 'preparing') stage = 'stageStartingTrack';
+    if (job.phase === 'encoding') stage = 'stageEncodingTrack';
+  } else if (job.status === 'running') {
+    if (job.phase === 'preparing') stage = 'stagePlanningTrack';
+    if (job.phase === 'synthesizing') stage = 'stageRenderingTrack';
+  }
+  if (job.status === 'running' && job.phase === 'extracting_vocals') stage = 'stageExtractingVocals';
+  return current.stage === stage && current.stageDetail === undefined && current.progress === undefined
+    ? current : { ...current, stage, stageDetail: undefined, progress: undefined };
 }
 
 /** The tracks a job makes: its songs times the variations of each. */
@@ -124,10 +155,17 @@ export function keepingDeleted(made: Map<string, Song[]>, known: ReadonlyMap<str
   return made;
 }
 
-/** Asks the engine to stop a job; a refusal is told, the card is already marked. */
-async function stopJob(jobId: string): Promise<void> {
+class QueueHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+/** The job may have finished while the stop request was in flight. */
+async function stopJob(jobId: string): Promise<YueJob> {
   const response = await fetch(`/v1/music/jobs/${encodeURIComponent(jobId)}`, { method: 'POST' });
-  if (!response.ok) throw new Error(`The engine did not stop the job (${response.status})`);
+  if (!response.ok) throw new QueueHttpError(`The engine did not stop the job (${response.status})`, response.status);
+  return response.json();
 }
 
 /** "Without stopping" sends the same request again: one that failed would fail on every round. */
@@ -140,7 +178,7 @@ async function removeEnded(jobId: string): Promise<void> {
   try {
     const response = await fetch(`/v1/music/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
     // 404: the service no longer has it, which is what removing asked for
-    if (!response.ok && response.status !== 404) throw new Error(`The song could not be removed: HTTP ${response.status}`);
+    if (!response.ok && response.status !== 404) throw new QueueHttpError(`The song could not be removed: HTTP ${response.status}`, response.status);
   } finally {
     void queryClient.invalidateQueries({ queryKey: endedJobsKey });
   }
@@ -165,6 +203,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
   // jobs this window stopped: a read of the running jobs sent before the stop
   // landed still lists them, and they must not come back as cards
   const stopped = useRef(new Set<string>());
+  const stopOnAcceptance = useRef(new Set<string>());
   const cardsNow = useRef(cards);
   useEffect(() => {
     cardsNow.current = cards;
@@ -210,7 +249,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
   // of several tracks gets a card for each, under the one the request began as.
   const follow = useCallback((cardId: string, job: YueJob) => {
     const rows = rowsFor(cardId, tracksOf(job));
-    setCards(prev => prev.flatMap(entry => (entry.id === cardId ? rows.map(id => ({ ...entry, id, jobId: job.id, createdAt: new Date(job.submitted_at) })) : [entry])));
+    setCards(prev => prev.flatMap(entry => (entry.id === cardId ? rows.map(id => withJobStatus({ ...entry, id, jobId: job.id, createdAt: new Date(job.submitted_at) }, job)) : [entry])));
     setRowsOfJob(prev => (prev.has(job.id) ? prev : new Map(prev).set(job.id, rows)));
   }, []);
 
@@ -236,9 +275,10 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
   // A job of several songs hands each one over as it is finished: it joins the library, and its playlist, while the
   // rest are still made.
   const takenEarly = useRef(new Set<string>());
+  const announcedEarly = useRef(new Set<string>());
   const takeEarly = useEffectEvent((running: YueJob[]) => {
     for (const job of running) {
-      if (job.status !== 'running') continue;
+      if (job.status !== 'running' || finishedJobs.current.has(job.id)) continue;
       const made = (job.songs ?? []).filter(entry => !takenEarly.current.has(entry.song.id)).map(entry => mapNativeLibrarySong(entry.song));
       if (made.length === 0) continue;
       made.forEach(song => takenEarly.current.add(song.id));
@@ -250,7 +290,10 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
           : list)));
         playlistsChanged();
       }
-      notify(t('trackReady'), 'success');
+      if (!announcedEarly.current.has(job.id)) {
+        announcedEarly.current.add(job.id);
+        notify(t('trackReady'), 'success');
+      }
     }
   });
   useEffect(() => {
@@ -260,7 +303,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
   // Jobs that ended without a song stay as cards, across restarts, until removed.
   const ended = useQuery({
     queryKey: endedJobsKey,
-    queryFn: () => readJson<YueJob[]>('/v1/music/jobs/ended'),
+    queryFn: () => readJson<JobResponse[]>('/v1/music/jobs/ended'),
     enabled,
     staleTime: Infinity,
   });
@@ -276,13 +319,15 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
       }),
       isGenerating: false,
       stage: job.status === 'failed' ? 'failed' : 'cancelled',
-      failure: songErrorText(job, language),
+      failure: job.status === 'failed' ? songErrorText(job, language, t('generationFailed')) : t('generationStopped'),
+      failureDetail: job.status === 'failed' ? job.error || job.message : undefined,
       failureCode: job.code,
     }));
   }, [ended.data, cards, t, language]);
 
   const finish = useEffectEvent((finished: Song, job: YueJob) => {
     finishedJobs.current.add(job.id);
+    const wasAnnounced = announcedEarly.current.delete(job.id);
     // newest first, as the library lists them, so the first takes the row
     let made = (job.songs?.length ? job.songs : job.song ? [job.song] : [])
       .map(entry => mapNativeLibrarySong(entry.song))
@@ -290,7 +335,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     if (made.length === 0) {
       removeCards(finished);
       generationFailed();
-      notify(songErrorText(job, language) || t('generationFailed'), 'error');
+      notify(songErrorText(job, language, t('generationFailed')), 'error');
       return;
     }
     const note = takePendingNote(finished.id, made, noteError);
@@ -307,8 +352,12 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
       playlistsChanged();
     }
     onFinished(finished.id, made);
-    onCompleted(job.id, made);
-    notify(made.length > 1 ? `${made.length} ${t('tracksReady')}` : t('trackReady'), 'success');
+    onCompleted?.(job.id, made);
+    if (made.length > 1) {
+      notify(t(`tracksReady_${new Intl.PluralRules(language).select(made.length)}` as TranslationKey).replace('{count}', String(made.length)), 'success');
+    } else if (!wasAnnounced) {
+      notify(t('trackReady'), 'success');
+    }
   });
 
   const settle = useEffectEvent(async (running: Song) => {
@@ -322,11 +371,14 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
         finish(running, job);
       } else if (job.status === 'failed' || job.status === 'cancelled') {
         leftEarly.current.delete(jobId);
+        announcedEarly.current.delete(jobId);
         // the cards leave with the running jobs and one comes back from the ended ones
         removeCards(running);
         void queryClient.invalidateQueries({ queryKey: endedJobsKey });
-        if (job.status === 'failed') generationFailed();
-        notify(songErrorText(job, language) || t('generationFailed'), job.status === 'failed' ? 'error' : 'info');
+        if (job.status === 'failed') {
+          generationFailed();
+          notify(songErrorText(job, language, t('generationFailed')), 'error');
+        } else notify(t('generationStopped'), 'info');
       }
       // still queued or running: the list was read before this job was sent
       // an ended song can bring the hub's next step, and the hub's asks wait for no song to run
@@ -334,27 +386,29 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     } catch (error) {
       leftEarly.current.delete(jobId);
       removeCards(running);
-      notify(error instanceof Error ? error.message : String(error), 'error');
+      console.error('[ERROR] Could not read the generation result:', error);
+      notify(failureStrings[language].songs, 'error');
     } finally {
       settling.current.delete(jobId);
     }
   });
 
   const reconcile = useEffectEvent((listed: YueJob[]) => {
-    const running = new Set(listed.map(job => job.id));
+    const running = new Map(listed.map(job => [job.id, job]));
     // an agent's jobs, and the ones sent before this window was opened
     const shown = new Set([...cards, ...leftEarly.current.values()].flatMap(entry => (entry.jobId ? [entry.id, entry.jobId] : [entry.id])));
     const fresh = listed.filter(job => !shown.has(job.id) && !(job.client_ref && shown.has(job.client_ref)) && !stopped.current.has(job.id));
     if (fresh.length > 0) {
       setCards(prev => [
-        ...fresh.flatMap(job => rowsFor(`restored_${job.id}`, tracksOf(job)).map(id => card(id, {
+        ...fresh.flatMap(job => rowsFor(`restored_${job.id}`, tracksOf(job)).map(id => withJobStatus(card(id, {
           title: job.title || t('generating'),
           style: job.style,
           lyrics: job.lyrics,
           jobId: job.id,
+          engineId: job.engine_id,
           createdAt: new Date(job.submitted_at),
           playlistId: job.playlist_id,
-        }))),
+        }), job))),
         ...prev,
       ]);
       setRowsOfJob(prev => {
@@ -363,10 +417,15 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
         return next;
       });
     }
-    const short = new Set(listed.filter(job => job.card_memory_short).map(job => job.id));
-    if (cards.some(entry => entry.jobId && short.has(entry.jobId) && !entry.memoryShort)) {
-      setCards(prev => prev.map(entry => (entry.jobId && short.has(entry.jobId) && !entry.memoryShort ? { ...entry, memoryShort: true } : entry)));
-    }
+    setCards(prev => {
+      const next = prev.map(entry => {
+        const job = entry.isGenerating && entry.jobId ? running.get(entry.jobId) : undefined;
+        if (!job) return entry;
+        const current = withJobStatus(entry, job);
+        return job.card_memory_short && !current.memoryShort ? { ...current, memoryShort: true } : current;
+      });
+      return next.some((entry, index) => entry !== prev[index]) ? next : prev;
+    });
     // a job that left the list finished, failed or was stopped elsewhere
     for (const entry of [...waiting, ...leftEarly.current.values()]) {
       if (entry.jobId && entry.isGenerating && !running.has(entry.jobId)) void settle(entry);
@@ -379,21 +438,21 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
 
   // The engine renders one job at a time in the order they came, so the
   // oldest running card is the one its progress belongs to.
-  const making = following > 0;
+  const making = waiting.some(followsLocalProgress);
   const stageClock = useRef<StageClock | null>(null);
   useEffect(() => {
     if (!making) return;
     return followEngineProgress(progress => {
       if (!progress || progress.stage === 'transcribe') return;
-      const stage = STAGE_LABEL[progress.stage];
-      const detail = stageDetail(progress.detail, progress.stage, stageClock);
+      const stage = Object.hasOwn(STAGE_LABEL, progress.stage) ? STAGE_LABEL[progress.stage] : 'stageGeneratingTrack';
+      const detail = stageDetail(progress.detail, progress.stage, stageClock, Date.now(), language);
       setCards(prev => {
-        const running = prev.filter(entry => entry.isGenerating && entry.jobId);
+        const running = prev.filter(followsLocalProgress);
         if (running.length === 0) return prev;
         // of a job's cards the lowest one shows the work: the song being made takes that card's row
         const active = running.reduce((oldest, entry) => (entry.createdAt <= oldest.createdAt ? entry : oldest));
         return prev.map(entry => {
-          if (!entry.isGenerating || !entry.jobId) return entry;
+          if (!followsLocalProgress(entry)) return entry;
           if (entry.id === active.id) {
             return entry.progress === progress.fraction && entry.stage === stage && entry.stageDetail === detail ? entry : { ...entry, progress: progress.fraction, stage, stageDetail: detail };
           }
@@ -401,22 +460,84 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
         });
       });
     });
-  }, [making]);
+  }, [making, language]);
+
+  const queueError = useCallback((error: unknown) => {
+    console.error('[ERROR] Could not update the generation queue:', error);
+    const words = serviceErrorStrings[language];
+    const text = error instanceof QueueHttpError
+      ? `${words.queueChangeFailed} ${words.failureReason_httpStatus.replace('{status}', String(error.status))}`
+      : words.queueChangeFailed;
+    notify(text, 'error');
+  }, [language, notify]);
+
+  const cancel = useCallback(async (jobId: string) => {
+    try {
+      const job = await stopJob(jobId);
+      if (job.status !== 'cancelled') {
+        setCards(prev => prev.map(entry => entry.isGenerating && entry.jobId === jobId
+          ? { ...entry, stage: 'stageStopping', stageDetail: undefined, progress: undefined } : entry));
+        void queryClient.invalidateQueries({ queryKey: activeJobsKey });
+        return;
+      }
+    } catch (error) {
+      queueError(error);
+      return;
+    }
+    stopped.current.add(jobId);
+    announcedEarly.current.delete(jobId);
+    // a stopped job of several tracks is one stopped card: the tracks it finished are songs already
+    setCards(prev => {
+      let marked = false;
+      return prev.flatMap(entry => {
+        if (entry.jobId !== jobId) return [entry];
+        if (marked) return [];
+        marked = true;
+        return [{ ...entry, isGenerating: false, stage: 'cancelled', stageDetail: undefined, progress: undefined }];
+      });
+    });
+  }, [queueError]);
+
+  const reportRejection = useCallback((operation: 'submit' | 'retry', status: number, job: JobResponse | null) => {
+    const words = serviceErrorStrings[language];
+    const summary = words.engineRejectedRequest.replace('{status}', String(status));
+    const message = songErrorText(job, language, summary);
+    const detail = job?.error || job?.message;
+    const code = typeof job?.code === 'string' && /^[a-z][a-z0-9_]*$/.test(job.code) ? job.code : undefined;
+    console.error('[ERROR] Generation request rejected:', { operation, status, code });
+    if (!detail || detail === message) {
+      notify(message, 'error');
+      return;
+    }
+    const action: ToastAction = { label: words.failureReason_technical, detail };
+    window.dispatchEvent(new CustomEvent('yue:toast', { detail: { message, type: 'error', action } }));
+  }, [language, notify]);
 
   const generate = useCallback(async (request: YueRequest) => {
     const id = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-    setCards(prev => [card(id, { title: request.title?.trim() || t('generating'), style: request.style, lyrics: request.lyrics, playlistId: request.playlist_id }), ...prev]);
+    const source = request.music_source;
+    const engineId = source?.kind === 'audio_cpp' ? 'audio.cpp'
+      : source?.kind === 'openrouter' ? 'openrouter'
+      : source?.kind === 'native' || source?.kind === 'signed' ? source.engine : 'yue2-cpp';
+    setCards(prev => [card(id, { title: request.title?.trim() || t('generating'), style: request.style, lyrics: request.lyrics, playlistId: request.playlist_id, engineId }), ...prev]);
     try {
       const response = await fetch('/v1/music/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...request, client_ref: id }),
       });
-      const job = (await response.json().catch(() => null)) as (YueJob & { error?: string }) | null;
+      const job = (await response.json().catch(() => null)) as JobResponse | null;
       if (!response.ok || !job || job.status === 'failed') {
-        throw new Error((job && songErrorText(job, language)) || job?.error || `The engine rejected this request (${response.status})`);
+        remove(id);
+        generationFailed();
+        reportRejection('submit', response.status, job);
+        return;
       }
       follow(id, job);
+      if (stopOnAcceptance.current.delete(id)) {
+        await cancel(job.id);
+        return;
+      }
       if (job.tracks_asked) notify(t('tracksForCardHint').replace('{asked}', String(job.tracks_asked)), 'info');
       if (job.laid) {
         notify(t('scoreLaidToast').replace('{seconds}', String(Math.round(job.laid.seconds))), 'info');
@@ -426,9 +547,11 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     } catch (error) {
       remove(id);
       generationFailed();
-      notify(error instanceof Error ? error.message : t('generationFailed'), 'error');
+      console.error('[ERROR] Could not start generation:', error);
+      notify(request.controlfoley_video ? serviceErrorStrings[language].foleyGenerateFailed : t('generationFailed'), 'error');
     }
-  }, [follow, remove, notify, t, language]);
+    finally { stopOnAcceptance.current.delete(id); }
+  }, [follow, remove, notify, t, language, cancel, reportRejection]);
 
   /** Freeze or thaw the owned engine process; the same generation state is retained. */
   const setPaused = useCallback(async (paused: boolean) => {
@@ -458,29 +581,10 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     setRowsOfJob(prev => (prev.has(jobId) ? prev : new Map(prev).set(jobId, [id])));
   }, []);
 
-  const cancel = useCallback(async (jobId: string) => {
-    stopped.current.add(jobId);
-    // a stopped job of several tracks is one stopped card: the tracks it finished are songs already
-    setCards(prev => {
-      let marked = false;
-      return prev.flatMap(entry => {
-        if (entry.jobId !== jobId) return [entry];
-        if (marked) return [];
-        marked = true;
-        return [{ ...entry, isGenerating: false, stage: 'cancelled' }];
-      });
-    });
-    try {
-      await stopJob(jobId);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error');
-    }
-  }, [notify]);
-
   /** Drops a cancelled card, stopping its job if it still runs. */
   const reset = useCallback(async (key: string) => {
     if (key.startsWith(ENDED_PREFIX)) {
-      await removeEnded(key.slice(ENDED_PREFIX.length)).catch(error => notify(error instanceof Error ? error.message : String(error), 'error'));
+      await removeEnded(key.slice(ENDED_PREFIX.length)).catch(queueError);
       return;
     }
     const target = cardsNow.current.find(entry => entry.jobId === key || entry.id === key);
@@ -491,11 +595,11 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
       try {
         await stopJob(target.jobId);
       } catch (error) {
-        notify(error instanceof Error ? error.message : String(error), 'error');
+        queueError(error);
       }
     }
-    if (target.jobId) await removeEnded(target.jobId).catch(error => notify(error instanceof Error ? error.message : String(error), 'error'));
-  }, [removeCards, notify]);
+    if (target.jobId) await removeEnded(target.jobId).catch(queueError);
+  }, [removeCards, queueError]);
 
   /** A song whose score could not be written made again with its LoRA at 1.0 on Composition (the service keeps the
    * request); the failed card goes once the new song is on its way. */
@@ -503,14 +607,18 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     const jobId = key.startsWith(ENDED_PREFIX) ? key.slice(ENDED_PREFIX.length) : key;
     try {
       const response = await fetch(`/v1/music/jobs/${encodeURIComponent(jobId)}/${how}`, { method: 'POST' });
-      const body = (await response.json().catch(() => null)) as (YueJob & { error?: string }) | null;
-      if (!response.ok || body?.status === 'failed') throw new Error((body && (body.error || songErrorText(body, language))) || `HTTP ${response.status}`);
+      const body = (await response.json().catch(() => null)) as JobResponse | null;
+      if (!response.ok || body?.status === 'failed') {
+        reportRejection('retry', response.status, body);
+        return;
+      }
       await removeEnded(jobId);
       void queryClient.invalidateQueries({ queryKey: activeJobsKey });
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error');
+      console.error('[ERROR] Could not generate the song again:', error);
+      notify(failureStrings[language].replay, 'error');
     }
-  }, [notify, language]);
+  }, [notify, language, reportRejection]);
 
   /**
    * Stops the songs this window is making. With `everything` it stops every
@@ -523,24 +631,22 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
     const making = cardsNow.current.filter(entry => entry.isGenerating);
     const mine = making.flatMap(entry => (entry.jobId ? [entry.jobId] : []));
     const marks = new Set(making.map(entry => entry.id));
-    mine.forEach(id => stopped.current.add(id));
-    setCards(prev => prev.filter(entry => !entry.isGenerating));
+    for (const entry of making) {
+      if (!entry.jobId) stopOnAcceptance.current.add(entry.id);
+    }
     // The service's list: a request whose answer is still on its way back has
     // no job id here, but the service knows it by this window's mark.
     let listed: YueJob[] = [];
     try {
       listed = await readJson<YueJob[]>('/v1/music/jobs');
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), 'error');
+      queueError(error);
     }
     const ours = listed.filter(job => everything || (job.client_ref && marks.has(job.client_ref)));
     const ids = [...new Set([...mine, ...ours.map(job => job.id)])];
-    ids.forEach(id => stopped.current.add(id));
-    const results = await Promise.allSettled(ids.map(stopJob));
-    const refused = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-    if (refused) notify(refused.reason instanceof Error ? refused.reason.message : String(refused.reason), 'error');
+    await Promise.all(ids.map(cancel));
     void queryClient.invalidateQueries({ queryKey: activeJobsKey });
-  }, [notify]);
+  }, [cancel, queueError]);
 
   // The list for the create page: the cards, then the library; a song of a
   // job is drawn in the row of the card it took the place of. The first song
@@ -557,6 +663,7 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
   return {
     songs,
     activeJobCount: following,
+    queueBusy: cards.some(entry => entry.isGenerating) || (jobs.data?.length ?? 0) > 0,
     isGenerating: waiting.some(entry => entry.isGenerating),
     generationPaused,
     generationPauseBusy,

@@ -201,7 +201,7 @@ pub async fn start(State(state): State<AppState>, Json(request): Json<RebackRequ
                         if stem.name == "vocals" { vocals = Some(audio) } else { add_into(&mut guide, audio) }
                     }
                     // the stems are a result like any other: they go into the library beside the song
-                    if let Err(error) = crate::stems_into_library(&background, &song_id, &written, "HT-Demucs") {
+                    if let Err(error) = crate::stems_into_library(&background.library, &song_id, &written, "HT-Demucs") {
                         crate::studio_log!("[ERROR] the stems of {song_id} made for re-back did not reach the library: {error:#}");
                     }
                     (vocals.context("HT-Demucs gave no vocal stem")?, guide)
@@ -305,16 +305,7 @@ fn into_library(
                 && old.metadata.pointer("/derived/settings/cover_id").and_then(Value::as_str) == Some(cover.id.as_str())
         })
         .collect();
-    let mut kept = Vec::new();
-    for old in replaced {
-        let files = crate::song_files(state, &old);
-        state.library.delete_song(&old.id)?;
-        for path in files {
-            if let Err(error) = std::fs::remove_file(&path) {
-                kept.push(format!("{}: {error}", path.display()));
-            }
-        }
-    }
+    let kept = crate::remove_replaced_tracks(&state.library, &replaced)?;
     let problem = (!kept.is_empty()).then(|| format!("the re-backed track is in the library, but files of the earlier one could not be removed: {}", kept.join("; ")));
     Ok((song.id, problem))
 }

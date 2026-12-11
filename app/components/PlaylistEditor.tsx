@@ -4,9 +4,20 @@ import { X, Play, Pencil, Trash2, ListStart, ListEnd, Shuffle, Upload, ImageOff 
 import type { Playlist, Song } from '../types';
 import type { TrashedSong } from '../services/nativeLibrary';
 import { useI18n } from '../context/I18nContext';
+import { createTextStrings } from '../i18n/ruFixCreateText';
 import { AlbumCover, SongCover } from './AlbumCover';
 import { updateNativePlaylist } from '../services/nativeLibrary';
 import { updateLibraryPlaylists } from '../services/studioQueries';
+import { ErrorNote } from './kit/ErrorNote';
+
+const COVER_FORMATS = ['image/jpeg', 'image/png', 'image/webp'];
+const COVER_MAX_MB = 8;
+
+class PlaylistCoverError extends Error {
+  constructor(readonly code: 'type' | 'size' | 'unavailable' | 'resizedSize' | 'read') {
+    super(code);
+  }
+}
 
 /** A playlist's songs in its order, those still in the library. */
 export function playlistSongs(playlist: Playlist, library: Song[]): Song[] {
@@ -79,8 +90,8 @@ export const PlaylistCover: React.FC<{ playlist: Playlist; songs: Song[]; classN
 
 /** Resize custom cover art to a compact JPEG before saving it with the collection. */
 export async function prepareCollectionCover(file: File): Promise<string> {
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('Use a JPG, PNG or WebP image.');
-  if (file.size > 8 * 1024 * 1024) throw new Error('The image must be smaller than 8 MB.');
+  if (!COVER_FORMATS.includes(file.type)) throw new PlaylistCoverError('type');
+  if (file.size > COVER_MAX_MB * 1024 * 1024) throw new PlaylistCoverError('size');
   return new Promise<string>((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const image = new Image();
@@ -92,26 +103,30 @@ export async function prepareCollectionCover(file: File): Promise<string> {
         canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
         canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
         const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('Image editing is unavailable.');
+        if (!ctx) throw new PlaylistCoverError('unavailable');
         ctx.fillStyle = '#111111';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
         const value = canvas.toDataURL('image/jpeg', 0.78);
-        if (value.length > 450000) throw new Error('The cover image is too large after resizing.');
+        if (value.length > 450000) throw new PlaylistCoverError('resizedSize');
         resolve(value);
       } catch (error) { reject(error); }
     };
-    image.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Could not read that image.')); };
+    image.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new PlaylistCoverError('read')); };
     image.src = objectUrl;
   });
 }
 
 /** Name, description and custom artwork of a playlist or album. */
 export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: () => void; onError: (message: string) => void }> = ({ playlist, onClose, onError }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const text = createTextStrings[language];
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [coverUrl, setCoverUrl] = useState<string | undefined>();
+  const coverRequest = useRef(0);
+  const [preparing, setPreparing] = useState(false);
+  const [coverError, setCoverError] = useState<{ code: PlaylistCoverError['code']; detail?: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -119,6 +134,9 @@ export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: (
     setName(playlist.name);
     setDescription(playlist.description ?? '');
     setCoverUrl(playlist.coverUrl);
+    setPreparing(false);
+    setCoverError(null);
+    return () => { coverRequest.current++; };
   }, [playlist]);
 
   useEffect(() => {
@@ -134,7 +152,7 @@ export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: (
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || preparing || saving) return;
     setSaving(true);
     try {
       const updated = await updateNativePlaylist(playlist.id, { ...playlist, name: name.trim(), description: description.trim() || undefined, coverUrl });
@@ -159,7 +177,7 @@ export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: (
         <form onSubmit={(event) => void save(event)} className="space-y-4">
           <div className="flex items-center gap-4 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
             <div className="h-24 w-24 shrink-0 overflow-hidden rounded-md bg-zinc-200 dark:bg-zinc-800">
-              {coverUrl ? <img src={coverUrl} alt="Collection cover preview" className="h-full w-full object-cover" /> : <span className="flex h-full items-center justify-center text-xs text-zinc-500">No cover</span>}
+              {coverUrl ? <img src={coverUrl} alt={t('coverArt')} className="h-full w-full object-cover" /> : <AlbumCover seed={playlist.id} size="full" className="h-full w-full" />}
             </div>
             <div className="flex min-w-0 flex-col items-start gap-2">
               <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-zinc-900 px-3 py-2 text-xs font-semibold text-white dark:bg-white dark:text-black">
@@ -167,13 +185,29 @@ export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: (
                 <input type="file" className="sr-only" accept="image/png,image/jpeg,image/webp" onChange={event => {
                   const file = event.currentTarget.files?.[0];
                   event.currentTarget.value = '';
-                  if (file) void prepareCollectionCover(file).then(setCoverUrl).catch(error => onError(error instanceof Error ? error.message : String(error)));
+                  if (!file) return;
+                  const request = ++coverRequest.current;
+                  setPreparing(true);
+                  setCoverError(null);
+                  void prepareCollectionCover(file).then(value => {
+                    if (coverRequest.current === request) setCoverUrl(value);
+                  }).catch(error => {
+                    if (coverRequest.current !== request) return;
+                    setCoverError(error instanceof PlaylistCoverError
+                      ? { code: error.code }
+                      : { code: 'read', detail: error instanceof Error ? error.message : String(error) });
+                  }).finally(() => {
+                    if (coverRequest.current === request) setPreparing(false);
+                  });
                 }} />
               </label>
-              {coverUrl && <button type="button" className="inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-red-500" onClick={() => setCoverUrl(undefined)}><ImageOff size={14} />{t('removeCollectionCover')}</button>}
+              {coverUrl && <button type="button" className="inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-red-500" onClick={() => { coverRequest.current++; setPreparing(false); setCoverUrl(undefined); setCoverError(null); }}><ImageOff size={14} />{t('removeCollectionCover')}</button>}
               <span className="text-[11px] text-zinc-500">{t('collectionCoverHint')}</span>
             </div>
           </div>
+          {coverError && <ErrorNote compact
+            text={text[`playlistCover_${coverError.code}`].replace('{formats}', 'JPG, PNG, WebP').replace('{maxMb}', String(COVER_MAX_MB))}
+            detail={coverError.detail} onClose={() => setCoverError(null)} />}
           <div>
             <label htmlFor="playlist-edit-name" className="mb-1 block text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400">{t('playlistName')}</label>
             <input
@@ -197,7 +231,7 @@ export const PlaylistEditModal: React.FC<{ playlist: Playlist | null; onClose: (
           </div>
           <div className="flex justify-end gap-3 pt-2">
             <button type="button" onClick={onClose} className="px-4 py-2 text-sm font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white">{t('cancel')}</button>
-            <button type="submit" disabled={!name.trim() || saving} className="rounded-full bg-zinc-900 px-6 py-2 text-sm font-bold text-white transition-transform hover:scale-105 disabled:opacity-50 dark:bg-white dark:text-black">{t('save')}</button>
+            <button type="submit" disabled={!name.trim() || preparing || saving} className="rounded-full bg-zinc-900 px-6 py-2 text-sm font-bold text-white transition-transform hover:scale-105 disabled:opacity-50 dark:bg-white dark:text-black">{t('save')}</button>
           </div>
         </form>
       </div>
