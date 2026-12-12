@@ -98,6 +98,8 @@ import { UnitField } from './kit/UnitField';
 import { FIELD_CONTROL, FIELD_HINT_TEXT, FIELD_LABEL, FieldError, FieldLabel } from './kit/FieldLabel';
 import { generationHint, randomSeedPlaceholder } from '../i18n/generationHints';
 import { generationCount, pinnedGenerationSeed, reuseGenerationSettings, type ReuseSeedMode } from '../services/generationInputs';
+import { ArtistReferencePanel } from './ArtistReferencePanel';
+import type { YueArtistReference } from '../types';
 import { reuseSeedStrings } from '../i18n/songMenu';
 import { SecondaryButton } from './kit/Buttons';
 import { Select } from './kit/Select';
@@ -1003,6 +1005,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
   const [lmSeed, setLmSeed] = useState(() => keptText(kept, 'lmSeed'));
   const [seed, setSeed] = useState(() => keptText(kept, 'seed'));
   const [semanticTokens, setSemanticTokens] = useState('');
+  const [artistReference, setArtistReference] = useState<YueArtistReference | null>(null);
   const [compositionTitle, setCompositionTitle] = useState('');
   const compositionLocked = Boolean(semanticTokens.trim());
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
@@ -1722,6 +1725,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
 
   /** Fills the form from a stored request: a reused track, a file, an example. */
   const applyRequest = useCallback((request: Record<string, unknown>, title?: string, coverTitle?: string, restoreBatch = false) => {
+    setArtistReference(null);
     cancelCoverRead();
     composeRun.current?.abort();
     setFileProblem(null);
@@ -1967,6 +1971,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
   };
 
   const resetCreation = () => {
+    setArtistReference(null);
     clearDraft();
     setTakeChoiceOpen(false);
     if (nativeEngine) native.resetSettings();
@@ -2017,6 +2022,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     };
     if (instrumental) request.instrumental_only = true;
     if (!forFile) request.music_source = { kind: 'local' };
+    if (!forFile && yue && artistReference) request.artist_reference = artistReference;
     if (abc.trim() && effectiveCot !== 'off') request.abc = abc.trim();
     if (abc.trim() && effectiveCot !== 'off' && !semanticTokens.trim() && Number(transpose) !== 0) request.transpose = Number(transpose);
     if (abc.trim() && effectiveCot !== 'off' && !lyricTiming) request.lyric_timing = false;
@@ -2841,7 +2847,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
 
   const variationChoices = Object.entries(samplingPresets.semantic_sampling).filter(([, knobs]) =>
     !presetFields.every(key => numberOrUndefined(semanticSampling[key]) === knobs[key]));
-  const canVary = yue && ready && !pair.blocked && !queueBusy && !forever && !composing && !instrumental
+  const canVary = yue && ready && !artistReference && !pair.blocked && !queueBusy && !forever && !composing && !instrumental
     && Boolean(abc.trim()) && effectiveCot !== 'off' && !semanticTokens.trim() && Boolean(style.trim() || lyrics.trim());
   const createVariations = () => {
     if (!canVary) return;
@@ -2868,6 +2874,14 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
    * what it is waiting for, then a field the person still has to fill. `submit` asks the same function. */
   const createBlock = (): CreateBlock | null => {
     if (yue && generationPaused) return { kind: 'wait', text: t('generationPaused') };
+    if (yue && artistReference) {
+      if (mode === 'cover' || abc.trim() || semanticTokens.trim() || backingSongId || instrumental || vocalsOnly || rvcAfter || forever)
+        return { kind: 'system', text: 'Artist reference needs a fresh vocal prompt without a score, cover, replay codes, backing, replacement or continuous generation.' };
+      if (generationCount(lmBatch, maxBatch) !== 1 || generationCount(synthBatch, 9) !== 1)
+        return { kind: 'system', text: 'Reset to one track to test the experimental artist reference.' };
+      if (numberOrUndefined(duration) !== undefined && Number(duration) <= artistReference.length_seconds + 5)
+        return { kind: 'system', text: 'Choose a longer duration than the artist reference.' };
+    }
     if (scoreProblemText) return { kind: 'system', text: scoreProblemText, action: { label: tt('scoreGoTo'), run: () => goToField('score') } };
     const system: CreateBlock[] = [];
     const wait: CreateBlock[] = [];
@@ -4620,6 +4634,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
           onClose={() => setNewPlaylistOpen(false)}
           onCreate={(name, description) => void onCreatePlaylist(name, description).then(playlist => { if (playlist) choosePlaylist(playlist.id); })}
         />
+        {yue && <ArtistReferencePanel value={artistReference} onChange={setArtistReference} controlClassName={CONTROL} />}
         {yue && <div className="mb-2 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Switch checked={randomizeSeed} onChange={setRandomizeSeed} label={t('randomizeSeed')} />

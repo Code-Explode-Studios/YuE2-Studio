@@ -419,10 +419,21 @@ impl SamplingPreset {
     }
 }
 
+/// A reference to an already generated native YuE2 song. The engine uses
+/// this section as a continuation prefix, not as an independent speaker embedding.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct YueArtistReference {
+    song_id: String,
+    start_seconds: u32,
+    length_seconds: u32,
+}
+
 /// A YuE2 generation request, in the engine's own vocabulary. Fields left
 /// out are the engine's protocol defaults.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 struct CreateMusicJobRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artist_reference: Option<YueArtistReference>,
     /// Studio already prepared the lyrics and score for Instrumental mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instrumental_only: Option<bool>,
@@ -15037,6 +15048,9 @@ const SIGNED_PACKAGES_GONE: &str = "Engine packages of YuE2 5.0.0 are no longer 
 
 async fn dispatch_music_job(state: AppState, mut request: CreateMusicJobRequest, attempt: u32, retry_engine: Option<&str>) -> (StatusCode, Json<MusicJob>) {
     let destination = music_destination(request.music_source.as_ref(), &*state.configuration.read().await);
+    if request.artist_reference.is_some() && !matches!(&destination, MusicDestination::Local(engine) if engine == PRIMARY_MUSIC_ENGINE_ID) {
+        return (StatusCode::BAD_REQUEST, Json(failed_request_job(request, PRIMARY_MUSIC_ENGINE_ID.into(), "Experimental artist references require native YuE2.")));
+    }
     if request.backing_song_id.is_some() && !matches!(&destination, MusicDestination::Local(engine) if engine == PRIMARY_MUSIC_ENGINE_ID) {
         return (StatusCode::BAD_REQUEST, Json(failed_request_job(request, PRIMARY_MUSIC_ENGINE_ID.into(), "Singing over a backing track requires native YuE2.")));
     }
@@ -15166,6 +15180,20 @@ async fn dispatch_music_job(state: AppState, mut request: CreateMusicJobRequest,
         Ok(value) => value,
         Err(error) => return (StatusCode::BAD_REQUEST, Json(failed_request_job(request, engine_id, error))),
     };
+    if let Some(reference) = &request.artist_reference {
+        match artist_source_tokens(&state.library, reference) {
+            Ok(tokens) => {
+                body["source_tokens"] = Value::String(tokens);
+                // The supplied prefix is already sliced. No replay stream or score
+                // is supplied, so the pinned engine generates on from it with cot off.
+                body["source_start"] = Value::from(0.0);
+                body["source_end"] = Value::from(-1.0);
+                body["cot"] = Value::from("off");
+                body["artist_reference"] = serde_json::to_value(reference).unwrap_or(Value::Null);
+            }
+            Err(error) => return (StatusCode::BAD_REQUEST, Json(failed_request_job(request, engine_id, error))),
+        }
+    }
     if let Some(style) = trained_style(&state.adapters, &request) {
         body["style"] = Value::String(style);
     }
@@ -16125,6 +16153,11 @@ async fn import_tracks(state: &AppState, job: &MusicJob, job_id: &str, tracks: V
             }
         }
         settings.remove("semantic_tokens");
+        // Keep the reference provenance but not the copied token prefix in
+        // the public generation settings. The exact take has its own replay stream.
+        settings.remove("source_tokens");
+        settings.remove("source_start");
+        settings.remove("source_end");
         // a song carried on keeps the score it was sung from whole, not as an opening
         if job.generation_settings.get("continue_semantic_tokens").and_then(Value::as_bool) == Some(true) {
             settings.remove("abc_continue");
@@ -17079,6 +17112,34 @@ fn validate_mp3_bitrate(bitrate: u32) -> Result<(), String> {
     }
 }
 
+fn artist_token_section(tokens: &str, start: u32, length: u32) -> Result<String, String> {
+    if start > 360 || !(5..=30).contains(&length) {
+        return Err("Choose a reference section of 5–30 seconds.".into());
+    }
+    // Native semantic codes are sampled at 25 Hz. Do not silently clamp an
+    // out-of-range section or reinterpret another engine's audio codes.
+    let codes: Vec<&str> = tokens.split(',').map(str::trim).collect();
+    if codes.iter().any(|code| code.parse::<u32>().map_or(true, |v| v >= 32768)) {
+        return Err("The source has invalid native YuE2 semantic codes.".into());
+    }
+    let first = start as usize * SEMANTIC_FRAMES_PER_SECOND as usize;
+    let end = first + length as usize * SEMANTIC_FRAMES_PER_SECOND as usize;
+    codes.get(first..end).map(|section| section.join(","))
+        .ok_or_else(|| "The reference section exceeds the stored song. Choose an earlier or shorter section.".into())
+}
+
+fn artist_source_tokens(library: &library::Library, reference: &YueArtistReference) -> Result<String, String> {
+    let song = library.get_song(&reference.song_id).map_err(|error| error.to_string())?
+        .ok_or_else(|| "The artist reference song is missing.".to_string())?;
+    if song.engine_id != PRIMARY_MUSIC_ENGINE_ID || library::is_trashed(&song) {
+        return Err("The reference must be an existing, non-trashed native YuE2 song.".into());
+    }
+    let tokens = song.audio_codes.as_ref().and_then(Value::as_str)
+        .or_else(|| song.replay_request.as_ref().and_then(|replay| replay.get("semantic_tokens")).and_then(Value::as_str))
+        .ok_or_else(|| "The reference song has no native YuE2 semantic codes.".to_string())?;
+    artist_token_section(tokens, reference.start_seconds, reference.length_seconds)
+}
+
 fn validate_semantic_tokens(tokens: &str) -> Result<(), String> {
     let invalid = tokens
         .split(',')
@@ -17161,7 +17222,7 @@ async fn analyze_backing_harmony(State(state): State<AppState>, Json(request): J
 
 fn engine_submission(body: &Value) -> Value {
     let mut engine = body.clone();
-    if let Some(fields) = engine.as_object_mut() { fields.remove("vocals_only"); fields.remove("backing_song_id"); fields.remove("rvc_after"); fields.remove("score_edit"); fields.remove("fade_in"); fields.remove("fade_out"); fields.remove("instrumental_only"); }
+    if let Some(fields) = engine.as_object_mut() { fields.remove("vocals_only"); fields.remove("backing_song_id"); fields.remove("rvc_after"); fields.remove("score_edit"); fields.remove("fade_in"); fields.remove("fade_out"); fields.remove("instrumental_only"); fields.remove("artist_reference"); }
     if let Some(fields) = engine.as_object_mut() {
         fields.insert("output_format".into(), Value::from("wav32"));
         fields.remove("mp3_bitrate");
@@ -17207,6 +17268,23 @@ const SCORE_TOKENS_PER_SECOND: f64 = 15.0;
 /// field is the engine's protocol default, and the replay request the engine
 /// returns records the values it actually used.
 fn yue_request_from(request: &CreateMusicJobRequest, max_batch: u32) -> Result<Value, String> {
+    if let Some(reference) = &request.artist_reference {
+        if reference.song_id.trim().is_empty() || reference.start_seconds > 360 || !(5..=30).contains(&reference.length_seconds) {
+            return Err("Choose a source song and a reference section of 5–30 seconds.".into());
+        }
+        if request.semantic_tokens.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || request.abc.as_deref().is_some_and(|s| !s.trim().is_empty()) || request.abc_continue
+            || request.backing_song_id.is_some() || request.cover_of.is_some() || request.rvc_after.is_some()
+            || request.instrumental_only == Some(true) || request.vocals_only {
+            return Err("Artist continuation needs a fresh vocal prompt, without a score, replay codes, cover, backing or vocal replacement.".into());
+        }
+        if request.lm_batch_size.unwrap_or(1) != 1 || request.synth_batch_size.unwrap_or(1) != 1 {
+            return Err("Experimental artist continuation supports one track per request.".into());
+        }
+        if request.duration_seconds.is_some_and(|seconds| seconds <= f64::from(reference.length_seconds) + 5.0) {
+            return Err("Choose a song duration more than five seconds longer than its artist reference.".into());
+        }
+    }
     let semantic_tokens = request.semantic_tokens.as_deref().map(str::trim).filter(|value| !value.is_empty());
     if request.style.trim().is_empty() && request.lyrics.trim().is_empty() && semantic_tokens.is_none() {
         return Err("write a style or lyrics: the engine needs at least one of them".into());
@@ -20798,6 +20876,34 @@ mod tests {
         ] {
             assert!(check_retry_engine(original, selected).is_err());
         }
+    }
+
+    #[test]
+    fn artist_reference_slices_native_codes_and_rejects_invalid_sections() {
+        let codes = (0..1000).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let section = artist_token_section(&codes, 10, 5).unwrap();
+        assert_eq!(section.split(',').count(), 125);
+        assert_eq!(section.split(',').next(), Some("250"));
+        assert_eq!(section.split(',').last(), Some("374"));
+        assert!(artist_token_section(&codes, 38, 5).is_err());
+        assert!(artist_token_section(&codes, 0, 4).is_err());
+        assert!(artist_token_section("32768,2", 0, 5).is_err());
+    }
+
+    #[test]
+    fn artist_reference_rejects_replay_and_multiple_tracks() {
+        let mut request = CreateMusicJobRequest {
+            artist_reference: Some(YueArtistReference { song_id: "source".into(), start_seconds: 0, length_seconds: 10 }),
+            style: "pop".into(),
+            duration_seconds: Some(60.0),
+            ..Default::default()
+        };
+        assert!(yue_request_from(&request, 2).is_ok());
+        request.semantic_tokens = Some("1,2,3".into());
+        assert!(yue_request_from(&request, 2).is_err());
+        request.semantic_tokens = None;
+        request.lm_batch_size = Some(2);
+        assert!(yue_request_from(&request, 2).is_err());
     }
 
     fn sample_request() -> CreateMusicJobRequest {
