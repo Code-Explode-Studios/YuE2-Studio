@@ -8,6 +8,7 @@ import { RightSidebar } from './components/RightSidebar';
 import { Player } from './components/Player';
 import type { LegacySource } from './components/LegacyLibraryPreview';
 import { LibraryView } from './components/LibraryView';
+import { SavedGenresPage } from './components/SavedGenres';
 import { PlaylistCover, playlistSongs } from './components/PlaylistEditor';
 import { Tabs } from './components/kit/Tabs';
 import { isBrowseString, isCreateBrowserTab, startupBrowserView, useBrowsePreference, usePersistentFilters, writeBrowsePreference, type CreateBrowserTab } from './services/libraryBrowsePreferences';
@@ -1063,6 +1064,8 @@ function AppContent() {
           setViewingPlaylistId(playlistId);
           setCurrentView('playlist');
         }
+      } else if (path === '/saved-genres') {
+        setCurrentView('saved-genres');
       } else if (path === '/search') {
         setCurrentView('search');
       } else if (path === '/news') {
@@ -1564,7 +1567,7 @@ function AppContent() {
   }, [libraryReveal]);
 
   // An agent connected over MCP works this window like a user
-  const VIEWS: View[] = ['create', 'library', 'tools', 'adapters', 'voices', 'playlist', 'search', 'news'];
+  const VIEWS: View[] = ['create', 'library', 'tools', 'adapters', 'voices', 'playlist', 'search', 'news', 'saved-genres'];
   const songById = (id: unknown) => {
     const song = librarySongs.find(entry => entry.id === id);
     if (!song) throw new Error(`No song ${String(id)} in the library; library_songs_list gives the ids.`);
@@ -1966,7 +1969,7 @@ function AppContent() {
   // lyrics, the score and every setting typed into it.
   const createKept = nativeModels !== 'offline' && (nativeSetupReady || enteredOtherEditor);
   const queuedScoreComposition = useScoreCompositionQueue(generations.queueBusy, createKept);
-  const showingCreate = !['tools', 'adapters', 'voices', 'library', 'playlist', 'search', 'news'].includes(currentView);
+  const showingCreate = !['tools', 'adapters', 'voices', 'library', 'playlist', 'search', 'news', 'saved-genres'].includes(currentView);
   const pageTitle = {
     create: t('createMusic'),
     library: t('library'),
@@ -1976,6 +1979,7 @@ function AppContent() {
     playlist: playlists.find(playlist => playlist.id === viewingPlaylistId)?.name ?? t('playlist'),
     search: t('search'),
     news: t('news'),
+    'saved-genres': 'Saved Genres',
   }[currentView];
 
   // the details show the library's copy of the song, so a cover or a rename
@@ -2026,6 +2030,14 @@ function AppContent() {
       case 'voices':
         return <VoicesPage key={rvcSongId ?? ''} initialSongId={rvcSongId ?? undefined} onSaved={libraryChanged} onDisplayedJobChange={setDisplayedRvcJobId}
           onPlaySong={songId => { const song = librarySongs.find(entry => entry.id === songId); if (song) playSong(song); }} />;
+
+      case 'saved-genres':
+        return <SavedGenresPage onApply={style => {
+          setCreateRequest(previous => ({ id: Math.max(Date.now(), (previous?.id ?? 0) + 1), kind: 'style', text: style }));
+          setCurrentView('create');
+          setMobileShowList(false);
+          window.history.pushState({}, '', '/create');
+        }} />;
 
       case 'library': {
         return (
@@ -2336,6 +2348,8 @@ function AppContent() {
             if (v === 'create') {
               setMobileShowList(false);
               window.history.pushState({}, '', '/');
+            } else if (v === 'saved-genres') {
+              window.history.pushState({}, '', '/saved-genres');
             } else if (v === 'search') {
               window.history.pushState({}, '', '/search');
             } else if (v === 'news') {
