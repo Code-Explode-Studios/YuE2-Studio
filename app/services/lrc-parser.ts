@@ -115,6 +115,13 @@ export function getCurrentLrcIndex(lines: LrcLine[], currentTime: number): numbe
   return -1;
 }
 
+/** Preview the upcoming lyric one wall-clock second ahead without changing
+ * the timestamps used for seeking, exported subtitles or actual singing. */
+export function getPreviewLrcIndex(lines: LrcLine[], currentTime: number, playbackRate = 1): number {
+  const rate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+  return getCurrentLrcIndex(lines, currentTime + rate);
+}
+
 /**
  * How much of a line has been sung at this moment, from 0 to 1.
  *
