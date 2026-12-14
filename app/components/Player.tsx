@@ -12,7 +12,7 @@ import { SongCover } from './AlbumCover';
 import { PlayerExtraButtons } from './player/PlayerExtraButtons';
 import { downloadSongAudio } from '../services/songDownload';
 import { captionSummary } from '../services/examples';
-import { getCurrentLrcIndex, parseLrc } from '../services/lrc-parser';
+import { getCurrentLrcIndex, getPreviewLrcIndex, parseLrc } from '../services/lrc-parser';
 import { named } from '../services/accessibleName';
 import { pageZoom, UI_SCALE_EVENT } from '../services/uiScale';
 import { libraryTrackSource } from '../services/playerTempo';
@@ -160,7 +160,7 @@ export const Player: React.FC<PlayerProps> = ({
     const currentLineIndex = getCurrentLrcIndex(karaokeLines, currentTime);
     // One real second of reading time, including when music is sped up or slowed down.
     // The full lyric list and lyric seeking still use the original timestamps.
-    const previewLineIndex = getCurrentLrcIndex(karaokeLines, currentTime + (Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1));
+    const previewLineIndex = getPreviewLrcIndex(karaokeLines, currentTime, playbackRate);
     const hasLyrics = karaokeLines.length > 0;
     const songId = currentSong?.id;
     const songUrl = currentSong?.audioUrl;
