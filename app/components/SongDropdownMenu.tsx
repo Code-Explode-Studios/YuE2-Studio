@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ErrorNote } from './kit/ErrorNote';
+import { saveGenre } from '../services/savedGenres';
 import { Menu, MenuItem } from './kit/Menu';
 import { failureStrings } from '../i18n/failures';
 import { useKaraokeStatus } from '../services/studioQueries';
@@ -18,6 +19,7 @@ import { stemOf } from '../services/songStems';
 import { queueDjLoad, setDjModeOn, type DjLoad } from '../services/djMode';
 import type { CompareRequest } from './CompareDialog';
 import {
+    Bookmark,
     Check,
     Clapperboard,
     HeartOff,
@@ -181,6 +183,18 @@ export const SongDropdownMenu: React.FC<SongDropdownMenuProps> = ({
         <>
         {marker}
         <Menu anchor={at ? null : anchor} position={at} label={song.title} onClose={onClose}>
+            {song.style?.trim() && !song.isGenerating && <MenuItem
+                icon={<Bookmark size={14} />}
+                label="Save genre"
+                onClick={() => handleAction(() => {
+                    try {
+                        const result = saveGenre({ style: song.style, sourceTitle: song.title, note: song.note });
+                        window.dispatchEvent(new CustomEvent('yue:toast', { detail: { message: result.created ? 'Genre saved: ' + result.genre.name : 'This style is already in Saved Genres.', type: 'success' } }));
+                    } catch (error) {
+                        window.dispatchEvent(new CustomEvent('yue:toast', { detail: { message: String(error), type: 'error' } }));
+                    }
+                })}
+            />}
             {actions.rateSong && !song.isGenerating && (
                 <>
                     <div role="group" aria-label={t('ratingGroup')}>
