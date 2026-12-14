@@ -87,7 +87,7 @@ export function stackTheme(theme: HubTheme | null, index: number): HubTheme {
 /** The hub's name for the screen on view (`rules.views`): create, library, news, tools or settings. */
 export function hubView(view: string, settingsOpen: boolean): string {
   if (settingsOpen) return 'settings';
-  if (view === 'library' || view === 'playlist' || view === 'search') return 'library';
+  if (view === 'library' || view === 'playlist' || view === 'search' || view === 'saved-genres') return 'library';
   if (view === 'tools' || view === 'adapters') return 'tools';
   if (view === 'news') return 'news';
   return 'create';
