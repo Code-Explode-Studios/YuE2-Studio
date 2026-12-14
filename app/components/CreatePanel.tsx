@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo
 import { libraryChanged, queryClient, SELF_READ, useActivity, useAssistantStatus, useLibrarySongs, useOpenRouterSettings, useSetupStatus, setupStatusChanged, type ActivityEntry } from '../services/studioQueries';
 import { hasSungLines, karaokeReason, recogniseLyricsFrom } from '../services/karaoke';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SavedGenrePicker } from './SavedGenres';
 import { enginePauseStrings } from '../i18n/enginePause';
 import { toolResultStrings } from '../i18n/toolResult';
 import { AUTO_DURATION, durationAfterLoad, isAutoDuration, keptDurationText, scoreSeconds } from '../services/createDuration';
@@ -133,6 +134,7 @@ export type CreateRequest =
   | { id: number; kind: 'midi'; song: Song }
   | { id: number; kind: 'resing'; song: Song }
   | { id: number; kind: 'lyrics'; text: string }
+  | { id: number; kind: 'style'; text: string }
   | { id: number; kind: 'score'; abc: string; cot?: YueCot; lyrics?: string; title?: string; edit?: boolean };
 
 interface CreatePanelProps {
@@ -2053,6 +2055,12 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     if (!request || appliedRequest.current === request.id) return;
     if (request.kind === 'lyrics' && lyricsProfilePending) return;
     appliedRequest.current = request.id;
+    if (request.kind === 'style') {
+      setStyle(request.text);
+      if (mode === 'simple') setMode('studio');
+      window.dispatchEvent(new CustomEvent('yue:unfold-card', { detail: 'style' }));
+      return;
+    }
     if (request.kind === 'lyrics') {
       const onlyTagsOrBlank = /^\s*(?:\[[^\[\]\r\n]+\]\s*)*$/.test(lyrics);
       if (lyricsProfileMissing || !hasLyricsField || onlyTagsOrBlank) applyIncomingLyrics(request.text);
@@ -4154,10 +4162,13 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
                 </div>
                 {issueAt('voice')}
               </Card>}
-              <Card title={miDasheng || vevo2 || soulx || (magenta && magentaReference) ? t('title') : miniMaxEngine ? mmText.captionStructured : tt('styleCardTitle')}
-                 actions={!vevo2 && !soulx && !miDasheng && !(magenta && magentaReference) ? expandTextButton('style') : undefined}>
+              <Card title={t('title')} fold="title">
                 <input value={name} onChange={event => typeName(event.target.value)} placeholder={t('untitled')}
-                  aria-label={t('untitled')} className={CONTROL + ' mb-2'} />
+                  aria-label={t('title')} className={CONTROL} />
+              </Card>
+              {(!vevo2 && !soulx && !miDasheng && !(magenta && magentaReference)) && <Card title={miniMaxEngine ? mmText.captionStructured : tt('styleCardTitle')} fold="style"
+                 actions={expandTextButton('style')}>
+                <SavedGenrePicker style={style} onApply={setStyle} />
                 {miniMaxEngine ? <>
                   <p className="mb-2 text-[11px] leading-4 text-zinc-500">{mmText.captionStructuredHint}</p>
                   <div className="space-y-2" data-create-field="style">
@@ -4172,7 +4183,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
                 </> : !vevo2 && !soulx && !miDasheng && !(magenta && magentaReference) && <AutoTextarea className={CONTROL} value={style} onChange={event => setStyle(event.target.value)}
                   placeholder={tt('stylePlaceholder')} aria-label={tt('styleCardTitle')} data-create-field="style" />}
                 {issueAt('style')}
-              </Card>
+              </Card>}
               {miDasheng ? <Card title={formCardStrings[language].scene}><div data-create-field="scene"><MiDashengFields value={scene} onChange={setScene} controlClassName={CONTROL} /></div>{issueAt('scene')}</Card> : hasLyricsField && <Card title={t('lyrics')}
                 actions={<>{expandTextButton('lyrics')}{miniMaxEngine ? <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${overBudget ? 'bg-rose-500/10 text-rose-600 dark:text-rose-300' : 'bg-zinc-200/70 text-zinc-500 dark:bg-white/10 dark:text-zinc-400'}`}
                   title={promptQuery.error ? `${mmText.promptBudget} — ${promptQuery.error.message}` : promptCheck?.exact === false ? `${mmText.promptBudget} — ${mmText.promptBudgetEstimated}` : mmText.promptBudget}>
@@ -4530,6 +4541,10 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             </div>
           )}
 
+          <Card title={t('title')} fold="title">
+            <input value={name} onChange={event => typeName(event.target.value)} placeholder={t('untitled')} aria-label={t('title')}
+              className="w-full border-0 bg-transparent p-0 text-lg font-bold text-zinc-900 outline-hidden placeholder:text-zinc-300 dark:text-white dark:placeholder:text-zinc-600" />
+          </Card>
           <Card
             title={tt('styleCardTitle')}
             fold="style"
@@ -4586,13 +4601,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
                 </div>
               </div>
             )}
-            <input
-              value={name}
-              onChange={event => typeName(event.target.value)}
-              placeholder={t('untitled')}
-              aria-label={t('untitled')}
-              className="w-full border-0 bg-transparent p-0 text-lg font-bold text-zinc-900 outline-hidden placeholder:text-zinc-300 dark:text-white dark:placeholder:text-zinc-600"
-            />
+            <SavedGenrePicker style={style} onApply={setStyle} />
             <AutoTextarea
               value={style}
               minRows={3}
