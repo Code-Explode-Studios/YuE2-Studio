@@ -158,6 +158,9 @@ export const Player: React.FC<PlayerProps> = ({
         [karaokeOn, lrcContent],
     );
     const currentLineIndex = getCurrentLrcIndex(karaokeLines, currentTime);
+    // One real second of reading time, including when music is sped up or slowed down.
+    // The full lyric list and lyric seeking still use the original timestamps.
+    const previewLineIndex = getCurrentLrcIndex(karaokeLines, currentTime + (Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1));
     const hasLyrics = karaokeLines.length > 0;
     const songId = currentSong?.id;
     const songUrl = currentSong?.audioUrl;
@@ -253,7 +256,7 @@ export const Player: React.FC<PlayerProps> = ({
         if (canSeekLyrics()) onSeek(time);
     };
     const lyricsLabel = t('lyricsSection');
-    const currentLyric = karaokeLines[currentLineIndex]?.text;
+    const currentLyric = karaokeLines[previewLineIndex]?.text;
     const lyricsControl = hasLyrics && (
         <div className="relative" onKeyDown={(event) => {
             if (event.code === 'Space' || event.key === ' ') event.stopPropagation();
