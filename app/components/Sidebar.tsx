@@ -3,7 +3,7 @@ import { useUpdateCount } from './UpdateScreen';
 import { useUnseenNews } from '../services/newsSeen';
 import { sidebarBadgeStrings } from '../i18n/sidebarBadges';
 import { useOpenRouterSettings, useSetupStatus } from '../services/studioQueries';
-import { Cpu, Disc, Layers, Library, Mic, Moon, Newspaper, ScrollText, Search, SlidersHorizontal, Sun } from 'lucide-react';
+import { Bookmark, Cpu, Disc, Layers, Library, Mic, Moon, Newspaper, ScrollText, Search, SlidersHorizontal, Sun } from 'lucide-react';
 import { enginePageStrings, modelPageLabels } from '../i18n/enginePage';
 import { voicesPageStrings } from '../i18n/voicesPage';
 import { ruFixSettings } from '../i18n/ruFixSettings';
@@ -151,6 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <nav className="flex min-h-0 w-full flex-1 flex-col gap-2 overflow-y-auto px-3">
           <NavItem icon={<Disc size={20} />} label={t('create')} active={activeView === 'create'} onClick={() => onNavigate('create')} isExpanded={isOpen} />
           <NavItem icon={<Library size={20} />} label={t('library')} active={activeView === 'library'} onClick={() => onNavigate('library')} isExpanded={isOpen} />
+          <NavItem icon={<Bookmark size={20} />} label="Saved Genres" active={activeView === 'saved-genres'} onClick={() => onNavigate('saved-genres')} isExpanded={isOpen} />
           <NavItem icon={<Search size={20} />} label={t('search')} active={activeView === 'search'} onClick={() => onNavigate('search')} isExpanded={isOpen} />
           <NavItem icon={<Layers size={20} />} label={t('adaptersNav')} active={activeView === 'adapters'} onClick={() => onNavigate('adapters')} isExpanded={isOpen} />
           <NavItem icon={<Mic size={20} />} label={voicesPageStrings[language].nav} active={activeView === 'voices'} onClick={() => onNavigate('voices')} isExpanded={isOpen} />
