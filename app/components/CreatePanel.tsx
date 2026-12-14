@@ -2058,6 +2058,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     if (request.kind === 'style') {
       setStyle(request.text);
       if (mode === 'simple') setMode('studio');
+      keepFolded(foldedAfter(keptFolded(), 'style', false));
       window.dispatchEvent(new CustomEvent('yue:unfold-card', { detail: 'style' }));
       return;
     }
