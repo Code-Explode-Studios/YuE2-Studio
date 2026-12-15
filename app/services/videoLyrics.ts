@@ -137,3 +137,10 @@ export function videoSpeed(value: number): number {
 export function videoFrameCount(duration: number, fps: number, speed: number): number {
   return Math.max(0, Math.ceil(duration / videoSpeed(speed) * fps));
 }
+
+/** Tape-style speed: normalize to a known sample rate, reinterpret that rate,
+ * then resample for AAC. Unlike atempo, pitch follows speed. */
+export function videoTapeAudioArgs(speed: number): string[] {
+  const rate = videoSpeed(speed);
+  return rate === 1 ? [] : ['-af', 'aresample=48000,asetrate=' + Math.round(48000 * rate) + ',aresample=48000'];
+}
