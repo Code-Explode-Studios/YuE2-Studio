@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Playlist, YueJob, YueRequest } from '../types';
+import type { Playlist, Song, YueJob, YueRequest } from '../types';
 import { createNativePlaylist } from './nativeLibrary';
 import { libraryChanged } from './studioQueries';
 import { albumRequests, albumTrackError, type AlbumTrack } from './albumCreator';
 
 export type AlbumJob = { id: string; request: YueRequest; status: 'waiting' | 'sending' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'; jobId?: string; error?: string };
-export function useAlbumCreator({ generate, busy, paused, engineKey }: {
+export function useAlbumCreator({ generate, cancel, songs, busy, paused, engineKey }: {
   generate: (request: YueRequest) => Promise<string | null | undefined>;
+  cancel: (id: string) => Promise<void>;
+  songs: Song[];
   busy: boolean; paused: boolean; engineKey: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -99,11 +101,18 @@ export function useAlbumCreator({ generate, busy, paused, engineKey }: {
     if (running || sending.current || snapshotEngine.current !== engineKey) return;
     update(id, { status: 'waiting', jobId: undefined, error: undefined });
   };
+  const cancelCurrent = async (id: string) => {
+    const job = jobs.find(j => j.id === id && (j.status === 'queued' || j.status === 'running'));
+    if (!job?.jobId) return;
+    setRunning(false);
+    await cancel(job.jobId);
+  };
   const cancelPending = () => { setRunning(false); setJobs(old => old.map(j => j.status === 'waiting' ? {...j,status:'cancelled'} : j)); };
   const abandonUnknown = (id: string) => { if (!running && !sending.current) update(id, { status: 'cancelled', error: 'Tracking dismissed; any accepted server job was not cancelled.' }); };
   const clear = () => { if (locked) return; setJobs([]); setAlbum(null); setMessage(''); };
   return { open,setOpen,tracks,setTracks,selected,setSelected,name,setName,destination,setDestination,variations,setVariations,randomize,setRandomize,
-    jobs,running,starting,locked,message,setMessage,album,start,resume,retry,cancelPending,abandonUnknown,clear,pause:()=>setRunning(false),
-    engineMatches: snapshotEngine.current === engineKey };
+    jobs,running,starting,locked,message,setMessage,album,start,resume,retry,cancelPending,cancelCurrent,abandonUnknown,clear,pause:()=>setRunning(false),
+    engineMatches: snapshotEngine.current === engineKey,
+    jobProgress: (jobId: string | undefined) => jobId ? songs.find(song => song.jobId === jobId && song.isGenerating)?.progress : undefined };
 }
 export type AlbumCreatorState = ReturnType<typeof useAlbumCreator>;
