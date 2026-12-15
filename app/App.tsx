@@ -2,6 +2,8 @@ import { RvcQuickJobs } from './components/RvcQuickJobs';
 import React, { Activity, useState, useEffect, useEffectEvent, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { CreatePanel, type CreateRequest } from './components/CreatePanel';
+import { AlbumCreatorQueue } from './components/AlbumCreator';
+import { useAlbumCreator } from './services/useAlbumCreator';
 import { SongList, isEndedCard } from './components/SongList';
 import { CompareDialog, type CompareRequest } from './components/CompareDialog';
 import { RightSidebar } from './components/RightSidebar';
@@ -826,6 +828,8 @@ function AppContent() {
       });
     },
   });
+  const [albumModel, setAlbumModel] = useState({ key: '', textLimit: undefined as number | undefined });
+  const albumCreator = useAlbumCreator({ generate: generations.generate, busy: generations.queueBusy, paused: generations.generationPaused, engineKey: musicEngine + ':' + albumModel.key });
   // Anonymous statistics are on by default: the start screen's checkbox decides on a first run, and an install that
   // updated past that screen keeps the default until it is unchecked in Settings.
   const hub = useHubState(language);
@@ -2188,6 +2192,8 @@ function AppContent() {
                   setShowSettingsModal(true);
                 }}
                 onGenerate={generations.generate}
+                albumCreator={albumCreator}
+                onAlbumModel={setAlbumModel}
                 onCancelJob={generations.cancel}
                 onCancelAll={() => void generations.cancelAll()}
                 isGenerating={generations.isGenerating}
@@ -2210,6 +2216,7 @@ function AppContent() {
               ${!mobileShowList ? 'hidden md:flex' : 'flex'}
               min-h-0 min-w-0 flex-1 flex-col h-full overflow-hidden bg-white dark:bg-suno transition-colors duration-300
             `}>
+              {albumCreator.open ? <AlbumCreatorQueue album={albumCreator} textLimit={albumModel.textLimit} /> : <>
               <div className="shrink-0 px-4 pt-3 sm:px-6">
                 <Tabs<CreateBrowserTab> value={createBrowserTab} onChange={chooseBrowserTab} label={t('library')} options={[
                   { value: 'songs', label: t('allSongs'), count: generations.activeJobCount || undefined },
@@ -2275,6 +2282,7 @@ function AppContent() {
                 onResetAll={stopEverything}
                 activeJobCount={generations.activeJobCount}
               />}
+              </>}
             </div>
 
             </div>
