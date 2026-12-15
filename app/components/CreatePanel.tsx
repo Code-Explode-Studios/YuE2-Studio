@@ -14,6 +14,7 @@ import { libraryChanged, queryClient, SELF_READ, useActivity, useAssistantStatus
 import { hasSungLines, karaokeReason, recogniseLyricsFrom } from '../services/karaoke';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SavedGenrePicker } from './SavedGenres';
+import { prepareVocalRegister, vocalRegisterOctaves, vocalTargetNote, vocalNoteName } from '../services/vocalRegister';
 import { AlbumCreatorControls, type AlbumEngine } from './AlbumCreator';
 import type { AlbumCreatorState } from '../services/useAlbumCreator';
 import { enginePauseStrings } from '../i18n/enginePause';
@@ -1143,6 +1144,10 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
   });
   const harmonyField = (key: keyof HarmonyText) => (value: string) => setHarmony(current => ({ ...current, [key]: key === 'follow_lyrics' ? value === 'true' : value }));
   const [transpose, setTranspose] = useState('0');
+  const [vocalRegister, setVocalRegister] = useState('0');
+  const [vocalTarget, setVocalTarget] = useState('');
+  const [vocalPitchNotice, setVocalPitchNotice] = useState('');
+  const pitchRun = useRef<AbortController | null>(null);
   const [vocalsOnly, setVocalsOnly] = useState(false);
   const [fadeIn, setFadeIn] = useState(() => keptText(kept, 'fadeIn'));
   const [fadeOut, setFadeOut] = useState(() => keptText(kept, 'fadeOut'));
@@ -1899,6 +1904,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     setHarmony(harmonyText(request.harmony));
     setScoreOpening(request.abc_continue === true);
     setTranspose(asText(request.transpose) || '0');
+    setVocalRegister('0'); setVocalTarget(''); setVocalPitchNotice('');
     setVocalsOnly(request.vocals_only === true);
     setBackingSongId(typeof request.backing_song_id === 'string' ? request.backing_song_id : '');
     setFadeIn(request.fade_in ? asText(request.fade_in) : '');
@@ -2205,7 +2211,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     setRandomizeSeed(true); setLmSeed(''); setSeed(''); setSemanticTokens('');
     setAbcSampling(emptySampling()); setSemanticSampling(emptySampling()); setHarmony(emptyHarmony());
     setMp3Bitrate('320');
-    setTranspose('0'); setVocalsOnly(false); setLyricTiming(true); setRealaudio('auto');
+    setTranspose('0'); setVocalRegister('0'); setVocalTarget(''); setVocalPitchNotice(''); setVocalsOnly(false); setLyricTiming(true); setRealaudio('auto');
     setBackingSongId('');
   };
 
@@ -2227,7 +2233,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     if (!forFile) request.music_source = { kind: 'local' };
     if (!forFile && yue && artistReference) request.artist_reference = artistReference;
     if (abc.trim() && effectiveCot !== 'off') request.abc = abc.trim();
-    if (abc.trim() && effectiveCot !== 'off' && !semanticTokens.trim() && Number(transpose) !== 0) request.transpose = Number(transpose);
+    if (effectiveCot !== 'off' && !semanticTokens.trim() && Number(transpose) !== 0) request.transpose = Number(transpose);
     if (abc.trim() && effectiveCot !== 'off' && !lyricTiming) request.lyric_timing = false;
     if (realaudio !== 'auto') request.companion_scale = realaudio === 'on' ? 1 : 0;
     if (vocalsOnly) request.vocals_only = true;
@@ -3155,9 +3161,40 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     }
   };
 
+  const targetNote = vocalTargetNote(vocalTarget);
+  const registerOctaves = vocalRegisterOctaves(vocalRegister);
+  const pitchRequested = yue && (registerOctaves !== 0 || targetNote !== undefined || (!abc.trim() && Number(transpose) !== 0));
+  // Do not submit an old prepared score after changing engines, leaving the form,
+  // pausing generation or opening the batch workspace.
+  useEffect(() => () => pitchRun.current?.abort(), [musicEngine, selectionKey, generationPaused, enginePaused, albumCreator.open]);
+  useEffect(() => {
+    const cancel = () => pitchRun.current?.abort();
+    window.addEventListener('yue:cancel-all', cancel);
+    return () => window.removeEventListener('yue:cancel-all', cancel);
+  }, []);
+  const createWithVocalRegister = async () => {
+    if (composeRun.current || pitchRun.current) return;
+    const snapshot = buildRequest();
+    const controller = new AbortController();
+    pitchRun.current = controller; composeRun.current = controller;
+    setComposing(true); setVocalPitchNotice('Composing and adjusting the vocal score before singing…');
+    try {
+      const prepared = await prepareVocalRegister(snapshot, effectiveCot, registerOctaves, targetNote, controller.signal);
+      controller.signal.throwIfAborted();
+      setVocalPitchNotice('Score middle: ' + (prepared.middle === null ? 'unknown' : vocalNoteName(prepared.middle)) + (prepared.inRange ? '' : ' · Outside the usual model range; vocal quality may vary.') + ' · Sending for synthesis.');
+      generate(prepared.request);
+    } catch (reason) {
+      if (!controller.signal.aborted) { setVocalPitchNotice(''); setError(failText.compose, reason); }
+      else setVocalPitchNotice('Vocal score preparation cancelled.');
+    } finally {
+      if (composeRun.current === controller) composeRun.current = null;
+      if (pitchRun.current === controller) pitchRun.current = null;
+      setComposing(false);
+    }
+  };
   const variationChoices = Object.entries(samplingPresets.semantic_sampling).filter(([, knobs]) =>
     !presetFields.every(key => numberOrUndefined(semanticSampling[key]) === knobs[key]));
-  const canVary = yue && ready && !artistReference && !pair.blocked && !queueBusy && !forever && !composing && !instrumental
+  const canVary = yue && ready && !pitchRequested && !artistReference && !pair.blocked && !queueBusy && !forever && !composing && !instrumental
     && Boolean(abc.trim()) && effectiveCot !== 'off' && !semanticTokens.trim() && Boolean(style.trim() || lyrics.trim());
   const createVariations = () => {
     if (!canVary) return;
@@ -3186,6 +3223,11 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     if (crossCover) return { kind: 'wait', text: 'Choose a cover model or cancel the cover selection.' };
     if (officialFlash && flashCoverMode && !flashCover) return { kind: 'wait', text: transcribing ? 'Preparing the cover score…' : 'Choose a recording and prepare its score before creating a cover.' };
     if (yue && generationPaused) return { kind: 'wait', text: t('generationPaused') };
+    if (pitchRequested) {
+      if (effectiveCot === 'off' || semanticTokens.trim() || instrumental || artistReference || backingSongId || forever) return { kind: 'system', text: 'Vocal pitch preparation needs a fresh vocal performance with a score, without artist reference, backing audio or continuous mode. Reset pitch controls to use those modes.' };
+      if (generationCount(lmBatch, maxBatch) !== 1) return { kind: 'system', text: 'Choose one composition for vocal pitch preparation. Performance variations are still supported.' };
+      if (queueBusy) return { kind: 'wait', text: 'Wait for the current generation before preparing the vocal score.' };
+    }
     if (yue && artistReference) {
       if (mode === 'cover' || abc.trim() || semanticTokens.trim() || backingSongId || instrumental || vocalsOnly || rvcAfter || forever)
         return { kind: 'system', text: 'Artist reference needs a fresh vocal prompt without a score, cover, replay codes, backing, replacement or continuous generation.' };
@@ -3399,6 +3441,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     // Audio codes hold a performance already sung: ask whether to render that
     // take again or perform the prompt anew, as the engine's own WebUI does.
     if (semanticTokens.trim()) { setTakeChoiceOpen(true); return; }
+    if (pitchRequested) { void createWithVocalRegister(); return; }
     generate(buildRequest());
   };
 
@@ -3439,6 +3482,8 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     output_format: [format, (value) => setFormat(value as YueOutputFormat)],
     mp3_bitrate: [mp3Bitrate, setMp3Bitrate],
     transpose: [transpose, setTranspose],
+    vocal_register: [vocalRegister, value => {setVocalRegister(String(vocalRegisterOctaves(value)));setVocalTarget('');}],
+    vocal_target: [vocalTarget, value => {setVocalTarget(String(vocalTargetNote(value) ?? ''));setVocalRegister('0');setTranspose('0');}],
     vocals_only: [vocalsOnly, value => setVocalsOnly(value === 'true')],
     instrumental: [instrumental, value => void switchInstrumental(value === 'true')],
     fade_in: [fadeIn, setFadeIn],
@@ -3633,6 +3678,24 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
         <p className="mt-2 text-[11px] leading-4 text-zinc-500">
           {tt(effectiveCot === 'full' ? 'cotFullHint' : effectiveCot === 'melody' ? 'cotMelodyHint' : 'cotOffHint')}
         </p>
+        {yue && !scoreDisabled && <div className="mt-3 space-y-2 rounded-lg border border-zinc-200 p-3 dark:border-white/10">
+          <h3 className="text-xs font-bold uppercase text-zinc-500">Vocal pitch & register</h3>
+          <p className="text-[11px] leading-4 text-zinc-500">Applies to the first performance, including when there is no score yet. YuE2 writes the melody first, then sings the adjusted score once.</p>
+          <label className="block space-y-1 text-xs font-semibold">Vocal octave (melody only)
+            <select aria-label="Vocal octave" className={CONTROL} value={vocalRegister} disabled={composing || targetNote !== undefined || Boolean(semanticTokens.trim())} onChange={e => {setVocalRegister(e.target.value);setVocalPitchNotice('');}}>
+              <option value="-2">−2 octaves (very low)</option><option value="-1">−1 octave (lower)</option><option value="0">Model default</option><option value="1">+1 octave (higher)</option><option value="2">+2 octaves (very high)</option>
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs font-semibold">Target middle vocal note
+            <select aria-label="Target middle vocal note" className={CONTROL} value={vocalTarget} disabled={composing || Boolean(semanticTokens.trim())} onChange={e=>{setVocalTarget(e.target.value);setVocalRegister('0');setTranspose('0');setVocalPitchNotice('');}}>
+              <option value="">Automatic / relative octave</option>{Array.from({length:44},(_,i)=>36+i).map(note=><option key={note} value={note}>{vocalNoteName(note)}</option>)}
+            </select>
+          </label>
+          <p className="text-[11px] text-zinc-500">G4 is a vocal centre note, not the song's key. A target note moves the vocal octave first, then transposes the entire score for the remaining semitones (including the chords).</p>
+          <SliderField label="Whole-score transpose (semitones)" value={transpose} fallback={0} min={-24} max={24} step={1} disabled={composing || targetNote !== undefined || Boolean(semanticTokens.trim())} onChange={setTranspose} />
+          <button type="button" className={CHIP} disabled={composing} onClick={()=>{setVocalRegister('0');setVocalTarget('');setTranspose('0');setVocalPitchNotice('');}}>Reset pitch controls</button>
+          {vocalPitchNotice && <p role="status" className="text-xs text-zinc-500">{vocalPitchNotice}</p>}
+        </div>}
         {scoreDisabled ? hasScore && <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-300">{tt('scoreSavedOff')}</p> : (
           <>
             {fileProblem?.field === 'score' && <div className="mt-2">
@@ -4884,11 +4947,6 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
             <p className="mt-1 text-[11px] text-zinc-500">{yueSamplingStrings[language].hint}</p>
           </div>
                 <Stage title={tt('stageScoreSampling')} hint={tt('stageScoreSamplingHint')}>
-                  <div className="mb-3">
-                    <SliderField label={engineParityLabels[language].transpose} value={transpose} fallback={0} min={-24} max={24} step={1}
-                      disabled={!abc.trim() || effectiveCot === 'off' || Boolean(semanticTokens.trim())} onChange={setTranspose} />
-                    <p className="mt-1 text-[11px] leading-4 text-zinc-500">{engineParityLabels[language].transposeHint}</p>
-                  </div>
                   <div className="mb-3"><Switch checked={lyricTiming} disabled={!abc.trim() || effectiveCot === 'off' || Boolean(semanticTokens.trim()) || (cfgScale.trim() !== '' && Number(cfgScale) !== 1)} onChange={setLyricTiming} label={engineParityLabels[language].lyricTiming} hint={engineParityLabels[language].lyricTimingHint} /></div>
                   <SamplingGrid value={abcSampling} defaults={defaults.abc_sampling} onChange={setAbcSampling} t={t as never} language={language} />
                   <div className={`mt-4 space-y-3 border-t border-zinc-100 pt-3 dark:border-white/5 ${effectiveCot === 'off' ? 'opacity-50' : ''}`}>
