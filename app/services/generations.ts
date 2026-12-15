@@ -543,12 +543,12 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
         remove(id);
         generationFailed();
         reportRejection('submit', response.status, job);
-        return;
+        return response.ok && !job ? undefined : null;
       }
       follow(id, job);
       if (stopOnAcceptance.current.delete(id)) {
         await cancel(job.id);
-        return;
+        return job.id;
       }
       if (job.tracks_asked) notify(t('tracksForCardHint').replace('{asked}', String(job.tracks_asked)), 'info');
       if (job.laid) {
@@ -556,11 +556,13 @@ export function useGenerations({ enabled, notify, onFinished, onCompleted }: Gen
         const crowded = job.laid.crowded;
         if (crowded) notify(crowded.ratio > 1 ? t('scoreCrowdedNotes').replace('{ratio}', crowded.ratio.toFixed(1)) : t('scoreCrowdedWords'), 'info');
       }
+      return job.id;
     } catch (error) {
       remove(id);
       generationFailed();
       console.error('[ERROR] Could not start generation:', error);
       notify(request.controlfoley_video ? serviceErrorStrings[language].foleyGenerateFailed : t('generationFailed'), 'error');
+      return undefined;
     }
     finally { stopOnAcceptance.current.delete(id); }
   }, [follow, remove, notify, t, language, cancel, reportRejection]);
