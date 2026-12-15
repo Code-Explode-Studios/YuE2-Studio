@@ -310,7 +310,6 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
   const lyricsEnabledRef = useRef(lyricsEnabled);
   const lyricsStyleRef = useRef(lyricsStyle);
-  const lyricsPositionRef = useRef(lyricsPosition);
   const lyricsFontSizeRef = useRef(lyricsFontSize);
   const lyricsLinesRef = useRef(lyricsLines);
   const lyricsShowSectionsRef = useRef(lyricsShowSections);
@@ -461,7 +460,6 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   useEffect(() => { textLayersRef.current = textLayers; }, [textLayers]);
   useEffect(() => { lyricsEnabledRef.current = lyricsEnabled; }, [lyricsEnabled]);
   useEffect(() => { lyricsStyleRef.current = lyricsStyle; }, [lyricsStyle]);
-  useEffect(() => { lyricsPositionRef.current = lyricsPosition; }, [lyricsPosition]);
   useEffect(() => { lyricsFontSizeRef.current = lyricsFontSize; }, [lyricsFontSize]);
   useEffect(() => { lyricsLinesRef.current = lyricsLines; }, [lyricsLines]);
   useEffect(() => { lyricsShowSectionsRef.current = lyricsShowSections; }, [lyricsShowSections]);
@@ -685,8 +683,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const startRecording = async () => {
     if (!canvasRef.current || !song) return;
 
-    // Server-side ffmpeg — no WASM loading needed
-
+    audioRef.current?.pause();
+    setIsPlaying(false);
     setIsExporting(true);
     setExportStage('capturing');
     setExportProgress(0);
@@ -2155,19 +2153,19 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
               {/* Timeline */}
               <div className="flex items-center gap-2 mb-2 px-2">
                 <span className="text-[10px] text-zinc-400 font-mono w-10 text-right">
-                  {`${Math.floor(playbackTime / 60)}:${String(Math.floor(playbackTime % 60)).padStart(2, '0')}`}
+                  {`${Math.floor(playbackTime / videoSpeed(config.playbackSpeed) / 60)}:${String(Math.floor(playbackTime / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}`}
                 </span>
                 <input
                   type="range"
                   min={0}
-                  max={playbackDuration || 100}
-                  value={playbackTime}
-                  onChange={(e) => { const v = Number(e.target.value); setPlaybackTime(v); if (audioRef.current) audioRef.current.currentTime = v; }}
+                  max={(playbackDuration || 100) / videoSpeed(config.playbackSpeed)}
+                  value={playbackTime / videoSpeed(config.playbackSpeed)}
+                  onChange={(e) => { const v = Number(e.target.value) * videoSpeed(config.playbackSpeed); setPlaybackTime(v); if (audioRef.current) audioRef.current.currentTime = v; }}
                   className="flex-1 h-1 accent-pink-500 cursor-pointer"
                   step={0.1}
                 />
                 <span className="text-[10px] text-zinc-400 font-mono w-10">
-                  {`${Math.floor(playbackDuration / 60)}:${String(Math.floor(playbackDuration % 60)).padStart(2, '0')}`}
+                  {`${Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) / 60)}:${String(Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}`}
                 </span>
               </div>
               {/* Play + Volume */}
@@ -2810,19 +2808,19 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                  {/* Timeline */}
                  <div className="flex items-center gap-3 mb-3 px-2">
                    <span className="text-[11px] text-zinc-400 font-mono w-12 text-right">
-                     {`${Math.floor(playbackTime / 60)}:${String(Math.floor(playbackTime % 60)).padStart(2, '0')}`}
+                     {`${Math.floor(playbackTime / videoSpeed(config.playbackSpeed) / 60)}:${String(Math.floor(playbackTime / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}`}
                    </span>
                    <input
                      type="range"
                      min={0}
-                     max={playbackDuration || 100}
-                     value={playbackTime}
-                     onChange={(e) => { const v = Number(e.target.value); setPlaybackTime(v); if (audioRef.current) audioRef.current.currentTime = v; }}
+                     max={(playbackDuration || 100) / videoSpeed(config.playbackSpeed)}
+                     value={playbackTime / videoSpeed(config.playbackSpeed)}
+                     onChange={(e) => { const v = Number(e.target.value) * videoSpeed(config.playbackSpeed); setPlaybackTime(v); if (audioRef.current) audioRef.current.currentTime = v; }}
                      className="flex-1 h-1.5 accent-pink-500 cursor-pointer"
                      step={0.1}
                    />
                    <span className="text-[11px] text-zinc-400 font-mono w-12">
-                     {`${Math.floor(playbackDuration / 60)}:${String(Math.floor(playbackDuration % 60)).padStart(2, '0')}`}
+                     {`${Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) / 60)}:${String(Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}`}
                    </span>
                  </div>
                  {/* Play + Volume */}
