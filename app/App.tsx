@@ -122,7 +122,8 @@ import { useAuth } from './context/AuthContext';
 import { useResponsive } from './context/ResponsiveContext';
 import { I18nProvider, useI18n } from './context/I18nContext';
 import type { TranslationKey } from './i18n/translations';
-import { List, Menu, X } from 'lucide-react';
+import { ArrowLeft, List, Menu, X } from 'lucide-react';
+import { createBrowserCollections, createBrowserSongs } from './services/createBrowser';
 import { SecondaryButton } from './components/kit/Buttons';
 import { PlaylistDetail } from './components/PlaylistDetail';
 import { Toast, ToastType, type ToastAction } from './components/Toast';
@@ -608,8 +609,7 @@ function AppContent() {
   }, [currentView, recogniseReturn]);
 
   // Content State: the library is the service's, read through the query cache
-  // The playlist new songs go into, kept between sessions: the project the
-  // user works on. The list beside the form shows it, as a workspace would.
+  // The destination for new songs is kept between sessions independently of browsing.
   const [createPlaylistId, setCreatePlaylistId] = useState(() => {
     try { return window.localStorage.getItem('studio.createPlaylist') ?? ''; } catch { return ''; }
   });
@@ -890,22 +890,20 @@ function AppContent() {
       },
     });
   };
-  // The list beside the form shows the playlist the songs go into, and the
-  // songs being made for it; with none chosen it is the whole library.
-  const createScope = playlists.find(entry => entry.id === createPlaylistId) ?? null;
-  const createSongs = useMemo(() => {
-    if (!createScope) return generations.songs;
-    const inside = new Set(createScope.songIds ?? []);
-    return generations.songs.filter(song => (song.isGenerating || song.stage === 'cancelled' || song.stage === 'failed'
-      ? song.playlistId === createScope.id
-      : inside.has(song.id)));
-  }, [generations.songs, createScope]);
-  const browseCollections = playlists.filter(p => createBrowserTab === 'albums' ? p.kind === 'album' : p.kind !== 'album');
-  const browseCollection = createBrowserTab === 'songs' ? undefined : browseCollections.find(p => p.id === createBrowserCollectionId);
-  const browseSongs = browseCollection ? playlistSongs(browseCollection, librarySongs) : createSongs;
+  // All songs must never inherit the generator's destination. An album or
+  // playlist is opened explicitly, and only that browser selection scopes the list.
+  const browseCollections = createBrowserCollections(createBrowserTab, playlists);
+  const browseCollection = browseCollections.find(p => p.id === createBrowserCollectionId);
+  const browseSongs = useMemo(() => createBrowserSongs(generations.songs, browseCollection), [generations.songs, browseCollection]);
   const chooseBrowserTab = (tab: CreateBrowserTab) => {
-    setCreateBrowserTab(tab);
     setCreateBrowserCollectionId('');
+    setCreateBrowserTab(tab);
+  };
+  const browseCreateCollection = (id: string) => {
+    const collection = playlists.find(entry => entry.id === id);
+    if (!collection) { chooseBrowserTab('songs'); return; }
+    setCreateBrowserTab(collection.kind === 'album' ? 'albums' : 'playlists');
+    setCreateBrowserCollectionId(collection.id);
   };
 
   // The library asked for while the service was still starting came back
@@ -2094,11 +2092,13 @@ function AppContent() {
                 onPlaySong={playFromPlaylist(viewingPlaylistId)}
                 onCreateHere={() => {
                   chooseCreatePlaylist(viewingPlaylistId);
+                  browseCreateCollection(viewingPlaylistId);
                   setCurrentView('create');
                   setMobileShowList(false);
                 }}
                 onReuseHere={song => {
                   chooseCreatePlaylist(viewingPlaylistId);
+                  browseCreateCollection(viewingPlaylistId);
                   handleReuse(song);
                 }}
                 currentSong={currentSong}
@@ -2212,11 +2212,17 @@ function AppContent() {
             `}>
               <div className="shrink-0 px-4 pt-3 sm:px-6">
                 <Tabs<CreateBrowserTab> value={createBrowserTab} onChange={chooseBrowserTab} label={t('library')} options={[
-                  { value: 'songs', label: createScope?.name ?? t('allSongs'), count: generations.activeJobCount || undefined },
+                  { value: 'songs', label: t('allSongs'), count: generations.activeJobCount || undefined },
                   { value: 'albums', label: t('albums'), count: playlists.filter(p => p.kind === 'album').length },
                   { value: 'playlists', label: t('playlists'), count: playlists.filter(p => p.kind !== 'album').length },
                 ]} />
-                {browseCollection && <button type="button" onClick={() => setCreateBrowserCollectionId('')} className="mb-2 text-sm font-semibold text-pink-600 hover:underline dark:text-pink-300">← {createBrowserTab === 'albums' ? t('albums') : t('playlists')}</button>}
+                {browseCollection && <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => chooseBrowserTab(createBrowserTab)} aria-label={`${t('goBack')} — ${createBrowserTab === 'albums' ? t('albums') : t('playlists')}`}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-semibold hover:border-pink-400 hover:text-pink-600 dark:border-white/10 dark:hover:text-pink-300">
+                    <ArrowLeft size={15} aria-hidden="true" /> {createBrowserTab === 'albums' ? t('albums') : t('playlists')}
+                  </button>
+                  <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={browseCollection.name}>{browseCollection.name}</span>
+                </div>}
               </div>
               {createBrowserTab !== 'songs' && !browseCollection ? (
                 <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-24 sm:p-6">
@@ -2237,7 +2243,7 @@ function AppContent() {
                 key={browseCollection ? `create-collection:${browseCollection.id}` : 'create'}
                 orderKey={browseCollection ? `create-collection:${browseCollection.id}` : 'create'}
                 songs={browseSongs}
-                scopeName={browseCollection?.name ?? createScope?.name}
+                scopeName={browseCollection?.name}
                 loading={libraryRead.isPending}
                 librarySongs={librarySongs}
                 collections={playlists}
