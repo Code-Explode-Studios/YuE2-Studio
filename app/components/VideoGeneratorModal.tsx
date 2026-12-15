@@ -8,8 +8,9 @@ import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
 import { createHardwareEncoder, type HardwareEncoder } from '../services/videoEncoder';
 import { seekVideoToTime } from '../services/videoFrame';
-import { drawVideoLyrics, videoSpeed, videoFrameCount, VIDEO_SPEED_MIN, VIDEO_SPEED_MAX } from '../services/videoLyrics';
+import { drawVideoLyrics, videoSpeed, videoFrameCount, videoTapeAudioArgs, VIDEO_SPEED_MIN, VIDEO_SPEED_MAX } from '../services/videoLyrics';
 import { EXTRA_VIDEO_PRESETS, isExtraVideoPreset, drawExtraVideoPreset, type ExtraVideoPreset } from '../services/videoPresets';
+import { createVideoShaderRenderer, VIDEO_SHADER_SCENES, isVideoShaderScene, type VideoShaderScene } from '../services/videoShaderScenes';
 import { useResponsive } from '../context/ResponsiveContext';
 import { useBridgeCommand } from '../services/mcpBridge';
 import { API_BASE, apiUrl } from '../services/apiBase';
@@ -60,6 +61,10 @@ interface VisualizerConfig {
   /** The exported sound's AAC bitrate, kbps. */
   audioBitrate: number;
   playbackSpeed: number;
+  shaderScene: VideoShaderScene;
+  shaderMotion: number;
+  shaderLyricBox: boolean;
+  shaderTextLayers: boolean;
 }
 
 const OUTPUT_SIZES = [1080, 720, 480, 360, 240] as const;
@@ -188,7 +193,17 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const [playbackTime, setPlaybackTime] = useState(0);
   const [playbackDuration, setPlaybackDuration] = useState(0);
   const [volume, setVolume] = useState(1);
-  const [backgroundType, setBackgroundType] = useState<'random' | 'custom' | 'video'>('random');
+  const [backgroundType, setBackgroundType] = useState<'random' | 'custom' | 'video' | 'shader'>('random');
+  const backgroundTypeRef = useRef(backgroundType);
+  backgroundTypeRef.current = backgroundType;
+  const previewShader = useRef<ReturnType<typeof createVideoShaderRenderer> | null>(null);
+  const exportShader = useRef<ReturnType<typeof createVideoShaderRenderer> | null>(null);
+  const shaderProblemRef = useRef('');
+  const [shaderProblem, setShaderProblem] = useState('');
+  useEffect(() => {
+    shaderProblemRef.current = ''; setShaderProblem('');
+    return () => { previewShader.current?.destroy(); previewShader.current = null; };
+  }, [backgroundType, isOpen]);
   const [backgroundSeed, setBackgroundSeed] = useState(Date.now());
   const [customImage, setCustomImage] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string>('');
@@ -233,6 +248,10 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     outputSize: 1080,
     audioBitrate: 192,
     playbackSpeed: 1,
+    shaderScene: 'Neon Cyberpunk City',
+    shaderMotion: 1,
+    shaderLyricBox: false,
+    shaderTextLayers: false,
   });
 
   const [effects, setEffects] = useState<EffectConfig>({
@@ -453,7 +472,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
   useEffect(() => {
     configRef.current = config;
-    if (audioRef.current) { audioRef.current.playbackRate = videoSpeed(config.playbackSpeed); audioRef.current.preservesPitch = true; }
+    if (audioRef.current) { audioRef.current.playbackRate = videoSpeed(config.playbackSpeed); audioRef.current.preservesPitch = false; }
   }, [config]);
   useEffect(() => { effectsRef.current = effects; }, [effects]);
   useEffect(() => { intensitiesRef.current = intensities; }, [intensities]);
@@ -530,7 +549,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
   // Load Background Image
   useEffect(() => {
-    if (backgroundType === 'video') {
+    if (backgroundType === 'video' || backgroundType === 'shader') {
       bgImageRef.current = null;
       return;
     }
@@ -596,7 +615,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const albumArtSource = customAlbumArt || (song ? trackCoverUrl(song) : '');
   useEffect(() => {
     albumArtImageRef.current = null;
-    if (!albumArtSource) return;
+    if (!albumArtSource || backgroundType === 'shader') return;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.src = drawable(albumArtSource);
@@ -606,7 +625,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     img.onerror = () => {
       console.error('[ERROR] the centre picture did not load:', albumArtSource);
     };
-  }, [albumArtSource]);
+  }, [albumArtSource, backgroundType]);
 
   // the centre picture belongs to a song; the background may serve a series
   const songId = song?.id;
@@ -632,7 +651,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     audio.src = song.audioUrl || '';
     audioRef.current = audio;
     audio.playbackRate = videoSpeed(configRef.current.playbackSpeed);
-    audio.preservesPitch = true;
+    audio.preservesPitch = false;
     audio.volume = volume;
     audio.onloadedmetadata = () => setPlaybackDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
 
@@ -698,10 +717,12 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         exportTargetRef.current = null;
         setAgentExportError(error instanceof Error ? error.message : String(error));
       } else {
-        alert('Video rendering failed. Please try again.');
+        alert('Video rendering failed: ' + (error instanceof Error ? error.message : String(error)));
       }
       setIsExporting(false);
       setExportStage('idle');
+    } finally {
+      exportShader.current?.destroy(); exportShader.current = null;
     }
   };
 
@@ -771,7 +792,9 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     const fps = 30;
     const width = canvas.width;
     const height = canvas.height;
-    const currentConfig = configRef.current;
+    const currentConfig = { ...configRef.current };
+    const shaderOnly = backgroundType === 'shader';
+    if (shaderOnly) exportShader.current = createVideoShaderRenderer();
     // even sides, as H.264 wants them
     const factor = Math.min(1, (currentConfig.outputSize || 1080) / Math.min(width, height));
     const outWidth = Math.round((width * factor) / 2) * 2;
@@ -808,13 +831,13 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         };
         bgVideo!.load();
       });
-    } else if (bgImageRef.current) {
+    } else if (!shaderOnly && bgImageRef.current) {
       bgImage = bgImageRef.current;
     }
 
     // Load album art (use custom if set, otherwise song cover)
     const albumArtSource = customAlbumArt || trackCoverUrl(song);
-    if (albumArtSource) {
+    if (!shaderOnly && albumArtSource) {
       // Custom album art might already be a data URL
       const albumDataUrl = albumArtSource.startsWith('data:')
         ? albumArtSource
@@ -846,7 +869,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     const duration = audioBuffer.duration;
     const speed = videoSpeed(currentConfig.playbackSpeed);
     const totalFrames = videoFrameCount(duration, fps, speed);
-    const tempoArgs = speed === 1 ? [] : ['-af', 'atempo=' + speed.toFixed(3)];
+    const tempoArgs = videoTapeAudioArgs(speed);
 
     setExportProgress(10);
 
@@ -915,8 +938,10 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         ctx.restore();
       }
 
+      if (shaderOnly) exportShader.current!.render(ctx, width, height, currentConfig.shaderScene, time, dataArray, currentConfig.primaryColor, currentConfig.secondaryColor, currentConfig.shaderMotion);
       // Draw preset (scaled)
       ctx.save();
+      if (!shaderOnly) {
       if (currentEffects.shake && normBass > 0.6) {
         const magnitude = currentIntensities.shake * 30;
         const shakeX = (Math.random() - 0.5) * magnitude * normBass;
@@ -984,6 +1009,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         ctx.restore();
       }
 
+      }
       // Pixelate effect (applied before text so text stays sharp)
       if (currentEffects.pixelate) {
         const pixelSize = Math.max(4, Math.floor(16 * currentIntensities.pixelate));
@@ -1008,7 +1034,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       ctx.shadowColor = 'black';
       ctx.textAlign = 'center';
 
-      currentTexts.forEach(layer => {
+      if (!shaderOnly || currentConfig.shaderTextLayers) currentTexts.forEach(layer => {
         ctx.fillStyle = layer.color;
         const dynamicSize = layer.id === '1' && currentConfig.preset === 'Minimal' ? layer.size * pulse : layer.size;
         ctx.font = `bold ${dynamicSize}px ${layer.font}, sans-serif`;
@@ -1136,7 +1162,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         width, height, x: currentConfig.lyricsX / 100 * width, y: currentConfig.lyricsY / 100 * height,
         fontSize: lyricsFontSizeRef.current * Math.min(width, height) / 1080,
         style: lyricsStyleRef.current, maxLines: lyricsLinesRef.current, showSections: lyricsShowSectionsRef.current,
-        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: lyricsBgOpacityRef.current,
+        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: shaderOnly && !currentConfig.shaderLyricBox ? 0 : lyricsBgOpacityRef.current,
         highlight: lyricsHighlightColorRef.current, time: sourceTime + lyricsOffsetRef.current,
         letterbox: currentEffects.letterbox ? height * .12 * currentIntensities.letterbox : 0,
         
@@ -1345,7 +1371,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     ctx.fillRect(0, 0, width, height);
 
     // Draw video or image background
-    const bgSource = bgVideoRef.current && bgVideoRef.current.readyState >= 2
+    const shaderOnly = backgroundTypeRef.current === 'shader';
+    const bgSource = shaderOnly ? null : bgVideoRef.current && bgVideoRef.current.readyState >= 2
         ? bgVideoRef.current
         : bgImageRef.current;
 
@@ -1368,8 +1395,18 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         ctx.restore();
     }
 
+    if (shaderOnly && !shaderProblemRef.current) {
+      try {
+        previewShader.current ??= createVideoShaderRenderer();
+        previewShader.current.render(ctx,width,height,currentConfig.shaderScene,time,dataArray,currentConfig.primaryColor,currentConfig.secondaryColor,currentConfig.shaderMotion);
+      } catch(error) {
+        shaderProblemRef.current = error instanceof Error ? error.message : String(error);
+        setShaderProblem(shaderProblemRef.current);
+      }
+    }
     // --- 2. PRESET DRAWING ---
     ctx.save();
+    if (!shaderOnly) {
     
     // Apply Shake to visual elements
     if (currentEffects.shake && normBass > 0.6) {
@@ -1424,6 +1461,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         drawAlbumArt(ctx, centerX, centerY, pulse, currentConfig.primaryColor, albumArtImageRef.current);
     }
 
+    }
     // Pixelate effect (applied before text so text stays sharp)
     if (currentEffects.pixelate) {
         const pixelSize = Math.max(4, Math.floor(16 * currentIntensities.pixelate));
@@ -1450,7 +1488,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
     const activeLayerId = dragRef.current?.layerId || hoveredLayer;
 
-    currentTexts.forEach(layer => {
+    if (!shaderOnly || currentConfig.shaderTextLayers) currentTexts.forEach(layer => {
         ctx.fillStyle = layer.color;
         const dynamicSize = layer.id === '1' && currentConfig.preset === 'Minimal' ? layer.size * pulse : layer.size;
         ctx.font = `bold ${dynamicSize}px ${layer.font}, sans-serif`;
@@ -1473,7 +1511,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     });
 
     // Visualizer selection frame
-    if (activeLayerId === '__visualizer__') {
+    if (!shaderOnly && activeLayerId === '__visualizer__') {
         const vRadius = Math.min(width, height) * 0.18;
         ctx.strokeStyle = '#ec4899';
         ctx.lineWidth = 2;
@@ -1618,7 +1656,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         width, height, x: currentConfig.lyricsX / 100 * width, y: currentConfig.lyricsY / 100 * height,
         fontSize: lyricsFontSizeRef.current * Math.min(width, height) / 1080,
         style: lyricsStyleRef.current, maxLines: lyricsLinesRef.current, showSections: lyricsShowSectionsRef.current,
-        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: lyricsBgOpacityRef.current,
+        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: shaderOnly && !currentConfig.shaderLyricBox ? 0 : lyricsBgOpacityRef.current,
         highlight: lyricsHighlightColorRef.current, time: (audioRef.current?.currentTime ?? 0) + lyricsOffsetRef.current,
         letterbox: currentEffects.letterbox ? height * .12 * currentIntensities.letterbox : 0,
         selected: activeLayerId === '__lyrics__',
@@ -1999,6 +2037,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const editorState = () => ({
     song: song ? { id: song.id, title: song.title } : null,
     presets: PRESETS.map(preset => preset.id),
+    shader_scenes: VIDEO_SHADER_SCENES,
     aspect_ratios: Object.keys(RESOLUTIONS),
     config,
     effects,
@@ -2040,6 +2079,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     if (nextConfig?.aspectRatio !== undefined && !(String(nextConfig.aspectRatio) in RESOLUTIONS)) throw new Error(`Aspect ratios: ${Object.keys(RESOLUTIONS).join(', ')}.`);
     if (nextConfig?.outputSize !== undefined && !(OUTPUT_SIZES as readonly number[]).includes(Number(nextConfig.outputSize))) throw new Error(`Output sizes: ${OUTPUT_SIZES.join(', ')}.`);
     if (nextConfig?.audioBitrate !== undefined && !(AUDIO_BITRATES as readonly number[]).includes(Number(nextConfig.audioBitrate))) throw new Error(`Audio bitrates: ${AUDIO_BITRATES.join(', ')} kbps.`);
+    if (nextConfig?.shaderScene !== undefined && !isVideoShaderScene(nextConfig.shaderScene)) throw new Error('Unknown shader scene.');
+    if (nextConfig?.shaderMotion !== undefined) { const motion = Number(nextConfig.shaderMotion); nextConfig.shaderMotion = Number.isFinite(motion) ? Math.max(.25, Math.min(3, motion)) : 1; }
     if (nextConfig?.playbackSpeed !== undefined) nextConfig.playbackSpeed = videoSpeed(Number(nextConfig.playbackSpeed));
     if (nextConfig) setConfig(current => ({ ...current, ...nextConfig }));
     if (nextEffects) setEffects(current => ({ ...current, ...nextEffects }));
@@ -2063,7 +2104,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     }
     const background = object(args.background);
     if (background) {
-      if (typeof background.image === 'string') { setCustomImage(background.image); setBackgroundType('custom'); }
+      if (background.type === 'shader') setBackgroundType('shader');
+      else if (typeof background.image === 'string') { setCustomImage(background.image); setBackgroundType('custom'); }
       else if (typeof background.video === 'string') { setVideoUrl(background.video); setBackgroundType('video'); }
       else if (background.type === 'random') { setBackgroundType('random'); setBackgroundSeed(Date.now()); }
     }
@@ -2229,7 +2271,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
             <div className="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-6 space-y-4 md:space-y-6">
                 
                 {/* PRESETS TAB */}
-                {activeTab === 'presets' && (
+                {activeTab === 'presets' && backgroundType === 'shader' && <div className="grid grid-cols-2 gap-3">{VIDEO_SHADER_SCENES.map(scene => <button key={scene} type="button" onClick={() => setConfig(c => ({...c,shaderScene:scene}))} className={`flex flex-col items-center gap-2 rounded-xl border p-4 text-xs font-semibold ${config.shaderScene===scene?'border-pink-500 bg-pink-600/20 text-white':'border-white/10 text-zinc-400 hover:bg-white/5'}`}><Aperture size={18}/>{scene}</button>)}</div>}
+                {activeTab === 'presets' && backgroundType !== 'shader' && (
                     <div className="grid grid-cols-2 gap-3">
                         {PRESETS.map(preset => (
                             <button
@@ -2302,7 +2345,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                             </label>
                             <div className="bg-black/20 p-3 rounded-lg border border-white/5 space-y-3">
                                 {/* Type Selection */}
-                                <div className="grid grid-cols-3 gap-2">
+                                <div className="grid grid-cols-2 gap-2">
                                      <button
                                         onClick={() => { setBackgroundType('random'); setBackgroundSeed(Date.now()); }}
                                         className={`py-2 rounded-sm text-xs font-bold flex items-center justify-center gap-1 ${backgroundType === 'random' ? 'bg-pink-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}
@@ -2321,9 +2364,18 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                      >
                                          <Video size={12}/> {t('bgVideo')}
                                      </button>
+                                     <button type="button" onClick={() => setBackgroundType('shader')} aria-pressed={backgroundType==='shader'} className={`py-2 rounded-sm text-xs font-bold flex items-center justify-center gap-1 ${backgroundType==='shader'?'bg-pink-600 text-white':'bg-zinc-800 text-zinc-400'}`}><Aperture size={12}/> Shaders Only</button>
                                 </div>
 
-                                {backgroundFailed && backgroundType !== 'video' && (
+                                {backgroundType === 'shader' && <div className="space-y-3 text-xs">
+                                    <p className="text-zinc-400">Full-screen GPU scene, no photograph, video or album cover.</p>
+                                    <label className="block space-y-1">Scene<select value={config.shaderScene} onChange={e=>{if(isVideoShaderScene(e.target.value))setConfig(c=>({...c,shaderScene:e.target.value}));}} className="w-full rounded bg-zinc-800 p-2 text-white">{VIDEO_SHADER_SCENES.map(scene=><option key={scene}>{scene}</option>)}</select></label>
+                                    <label className="block space-y-1">Motion speed · {config.shaderMotion.toFixed(2)}×<input className="w-full accent-pink-500" type="range" min={.25} max={3} step={.05} value={config.shaderMotion} onChange={e=>setConfig(c=>({...c,shaderMotion:Number(e.target.value)}))}/></label>
+                                    <label className="flex items-center gap-2"><input type="checkbox" className="accent-pink-500" checked={config.shaderLyricBox} onChange={e=>setConfig(c=>({...c,shaderLyricBox:e.target.checked}))}/> Show lyric background box</label>
+                                    <label className="flex items-center gap-2"><input type="checkbox" className="accent-pink-500" checked={config.shaderTextLayers} onChange={e=>setConfig(c=>({...c,shaderTextLayers:e.target.checked}))}/> Show additional text layers</label>
+                                    {shaderProblem && <p role="alert" className="break-words text-rose-400">{shaderProblem}</p>}
+                                </div>}
+                                {backgroundFailed && backgroundType !== 'video' && backgroundType !== 'shader' && (
                                     <p className="text-[10px] leading-4 text-amber-400">{t('bgImageFailed')}</p>
                                 )}
 
@@ -2387,7 +2439,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                     </div>
                                 )}
 
-                                <div>
+                                {backgroundType !== 'shader' && <div>
                                     <div className="flex justify-between text-sm text-zinc-300 mb-2">
                                         <span>{t('dimming')}</span>
                                         <NumberField value={Math.round(config.bgDim * 100)} min={0} max={100} step={1} label={t('dimming')} format={number => `${number}%`} onChange={number => setConfig({...config, bgDim: number / 100})} className="w-12" />
@@ -2398,7 +2450,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                         onChange={(e) => setConfig({...config, bgDim: parseFloat(e.target.value)})}
                                         className="w-full accent-pink-500 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer"
                                     />
-                                </div>
+                                </div>}
                             </div>
                         </div>
 
@@ -2486,7 +2538,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                         </div>
 
                         {/* {t('centerImage')} (Album Art) */}
-                        <div className="space-y-3">
+                        {backgroundType !== 'shader' && <div className="space-y-3">
                             <label className="text-xs font-bold text-zinc-500 uppercase">{t('centerImage')}</label>
                             <div className="bg-black/20 p-3 rounded-lg border border-white/5 space-y-3">
                                 <div className="flex items-center gap-3">
@@ -2518,7 +2570,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                     </div>
                                 </div>
                             </div>
-                        </div>
+                        </div>}
                     </div>
                 )}
 
@@ -2738,7 +2790,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs"><label htmlFor="video-export-speed">Playback / export speed</label><button type="button" disabled={isExporting} onClick={() => setConfig(c => ({ ...c, playbackSpeed: 1 }))} className="text-pink-400">{config.playbackSpeed.toFixed(2)}× · Reset</button></div>
                 <input id="video-export-speed" aria-label="Playback and export speed" type="range" min={VIDEO_SPEED_MIN} max={VIDEO_SPEED_MAX} step={0.05} disabled={isExporting} value={config.playbackSpeed} onChange={event => setConfig(c => ({ ...c, playbackSpeed: videoSpeed(Number(event.target.value)) }))} className="w-full accent-pink-500" />
-                <p className="text-[10px] text-zinc-400">Pitch preserved · MP4 length: {Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) / 60)}:{String(Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}</p>
+                <p className="text-[10px] text-zinc-400">Pitch follows speed · MP4 length: {Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) / 60)}:{String(Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}</p>
               </div>
                  {ffmpegLoading ? (
                      <div className="w-full bg-zinc-800 rounded-xl h-12 flex items-center justify-center px-4">
