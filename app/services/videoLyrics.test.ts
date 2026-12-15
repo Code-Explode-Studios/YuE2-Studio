@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeLyricPage, lyricBounds, lyricPages, videoFrameCount, videoSpeed } from './videoLyrics';
+import { activeLyricPage, lyricBounds, lyricPages, videoFrameCount, videoSpeed, videoTapeAudioArgs } from './videoLyrics';
 import { EXTRA_VIDEO_PRESETS, isExtraVideoPreset } from './videoPresets';
 
 describe('bounded video lyrics', () => {
@@ -52,5 +52,14 @@ describe('retimed export', () => {
     expect(new Set(EXTRA_VIDEO_PRESETS).size).toBe(16);
     expect(isExtraVideoPreset('Musical Rain')).toBe(true);
     expect(isExtraVideoPreset('NCS Circle')).toBe(false);
+  });
+});
+
+describe('tape-style video speed', () => {
+  it('changes sample rate and pitch together, not tempo alone', () => {
+    expect(videoTapeAudioArgs(.5)).toEqual(['-af','aresample=48000,asetrate=24000,aresample=48000']);
+    expect(videoTapeAudioArgs(1)).toEqual([]);
+    expect(videoTapeAudioArgs(1.25)).toEqual(['-af','aresample=48000,asetrate=60000,aresample=48000']);
+    expect(videoTapeAudioArgs(2)).toEqual(['-af','aresample=48000,asetrate=96000,aresample=48000']);
   });
 });
