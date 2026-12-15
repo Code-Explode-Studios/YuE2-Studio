@@ -337,6 +337,7 @@ export const ScoreView: React.FC<{
       {editFailure && <ErrorNote compact
         text={editFailure.instrumental ? createTextStrings[language].scoreInstrumentalFailed : t('scoreFixFailed')}
         detail={editFailure.detail} onClose={() => setEditFailure(null)} />}
+      {voice && <p className="mb-1 text-[11px] text-zinc-500">Vocal middle note: <strong>{noteName(voice.middle)}</strong> · measured from the score, not the musical key.</p>}
       {voice && !voice.inRange && (
         <p className="mb-1 rounded-md bg-amber-50 px-2 py-1 text-[11px] leading-4 text-amber-700">{t('scoreVoiceOutside').replace('{note}', noteName(voice.middle))}</p>
       )}
