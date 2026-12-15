@@ -829,7 +829,7 @@ function AppContent() {
     },
   });
   const [albumModel, setAlbumModel] = useState({ key: '', textLimit: undefined as number | undefined });
-  const albumCreator = useAlbumCreator({ generate: generations.generate, busy: generations.queueBusy, paused: generations.generationPaused, engineKey: musicEngine + ':' + albumModel.key });
+  const albumCreator = useAlbumCreator({ generate: generations.generate, cancel: generations.cancel, songs: generations.songs, busy: generations.queueBusy, paused: generations.generationPaused, engineKey: musicEngine + ':' + albumModel.key });
   // Anonymous statistics are on by default: the start screen's checkbox decides on a first run, and an install that
   // updated past that screen keeps the default until it is unchecked in Settings.
   const hub = useHubState(language);
