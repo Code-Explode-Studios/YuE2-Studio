@@ -8,7 +8,8 @@ import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
 import { createHardwareEncoder, type HardwareEncoder } from '../services/videoEncoder';
 import { seekVideoToTime } from '../services/videoFrame';
-import { lineProgress } from '../services/lrc-parser';
+import { drawVideoLyrics, videoSpeed, videoFrameCount, VIDEO_SPEED_MIN, VIDEO_SPEED_MAX } from '../services/videoLyrics';
+import { EXTRA_VIDEO_PRESETS, isExtraVideoPreset, drawExtraVideoPreset, type ExtraVideoPreset } from '../services/videoPresets';
 import { useResponsive } from '../context/ResponsiveContext';
 import { useBridgeCommand } from '../services/mcpBridge';
 import { API_BASE, apiUrl } from '../services/apiBase';
@@ -32,7 +33,7 @@ interface VideoGeneratorModalProps {
 type PresetType = 
   | 'NCS Circle' | 'Linear Bars' | 'Dual Mirror' | 'Center Wave' 
   | 'Orbital' | 'Digital Rain' | 'Hexagon' | 'Shockwave' 
-  | 'Oscilloscope' | 'Minimal';
+  | 'Oscilloscope' | 'Minimal' | ExtraVideoPreset;
 
 type AspectRatio = '16:9' | '9:16' | '1:1';
 
@@ -58,6 +59,7 @@ interface VisualizerConfig {
   outputSize: number;
   /** The exported sound's AAC bitrate, kbps. */
   audioBitrate: number;
+  playbackSpeed: number;
 }
 
 const OUTPUT_SIZES = [1080, 720, 480, 360, 240] as const;
@@ -105,7 +107,7 @@ interface TextLayer {
   font: string;
 }
 
-const PRESETS: { id: PresetType; labelKey: TranslationKey; icon: React.ReactNode }[] = [
+const PRESETS: { id: PresetType; labelKey?: TranslationKey; icon: React.ReactNode }[] = [
   { id: 'NCS Circle', labelKey: 'presetClassicNcs', icon: <Circle size={16} /> },
   { id: 'Linear Bars', labelKey: 'presetSpectrum', icon: <BarChart2 size={16} /> },
   { id: 'Dual Mirror', labelKey: 'presetMirror', icon: <ColumnsIcon /> },
@@ -116,6 +118,7 @@ const PRESETS: { id: PresetType; labelKey: TranslationKey; icon: React.ReactNode
   { id: 'Digital Rain', labelKey: 'presetMatrix', icon: <Grid size={16} /> },
   { id: 'Shockwave', labelKey: 'presetPulse', icon: <Aperture size={16} /> },
   { id: 'Minimal', labelKey: 'presetClean', icon: <Type size={16} /> },
+  ...EXTRA_VIDEO_PRESETS.map(id => ({ id, icon: <Aperture size={16} /> })),
 ];
 
 /** Draw image with cover-fit (no stretching, crops to fill) centered at (cx, cy) */
@@ -229,6 +232,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     lyricsY: 10,
     outputSize: 1080,
     audioBitrate: 192,
+    playbackSpeed: 1,
   });
 
   const [effects, setEffects] = useState<EffectConfig>({
@@ -440,7 +444,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       const scaleDelta = e.deltaY > 0 ? -0.05 : 0.05;
       setConfig(prev => ({ ...prev, visualizerScale: Math.max(0.3, Math.min(2.0, prev.visualizerScale + scaleDelta)) }));
     } else if (hitId === '__lyrics__') {
-      setLyricsFontSize(prev => Math.max(16, Math.min(96, prev + delta)));
+      setLyricsFontSize(prev => Math.max(16, Math.min(160, prev + delta)));
     } else {
       setTextLayers(prev => prev.map(l =>
         l.id === hitId ? { ...l, size: Math.max(12, Math.min(120, l.size + delta)) } : l
@@ -448,7 +452,10 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     }
   }, [textLayers]);
 
-  useEffect(() => { configRef.current = config; }, [config]);
+  useEffect(() => {
+    configRef.current = config;
+    if (audioRef.current) { audioRef.current.playbackRate = videoSpeed(config.playbackSpeed); audioRef.current.preservesPitch = true; }
+  }, [config]);
   useEffect(() => { effectsRef.current = effects; }, [effects]);
   useEffect(() => { intensitiesRef.current = intensities; }, [intensities]);
   useEffect(() => { textLayersRef.current = textLayers; }, [textLayers]);
@@ -626,6 +633,10 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     audio.crossOrigin = "anonymous";
     audio.src = song.audioUrl || '';
     audioRef.current = audio;
+    audio.playbackRate = videoSpeed(configRef.current.playbackSpeed);
+    audio.preservesPitch = true;
+    audio.volume = volume;
+    audio.onloadedmetadata = () => setPlaybackDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
 
     const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const audioCtx = new AudioContextClass();
@@ -835,7 +846,9 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
     const audioBuffer = await audioCtx.decodeAudioData(audioArrayBuffer);
     const duration = audioBuffer.duration;
-    const totalFrames = Math.ceil(duration * fps);
+    const speed = videoSpeed(currentConfig.playbackSpeed);
+    const totalFrames = videoFrameCount(duration, fps, speed);
+    const tempoArgs = speed === 1 ? [] : ['-af', 'atempo=' + speed.toFixed(3)];
 
     setExportProgress(10);
 
@@ -855,8 +868,9 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     let frameIndex = 0;
     while (frameIndex < totalFrames) {
       const time = frameIndex / fps;
-      // a frame between two analysed ones (fps above the audio's block rate) shows the one before it
-      let analysedFrame = frameIndex;
+      const sourceTime = Math.min(duration, time * speed);
+      // Sample the original song at the source time corresponding to this output frame.
+      let analysedFrame = Math.max(0, Math.min(analysed.frequency.length - 1, Math.floor(sourceTime * fps)));
       while (analysedFrame > 0 && !analysed.frequency[analysedFrame]) analysedFrame--;
       const dataArray = analysed.frequency[analysedFrame] || new Uint8Array(1024);
       const timeDomain = analysed.waveform[analysedFrame] || new Uint8Array(1024).fill(128);
@@ -920,6 +934,9 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       }
 
       switch(currentConfig.preset) {
+        default:
+          if (isExtraVideoPreset(currentConfig.preset)) drawExtraVideoPreset(ctx, currentConfig.preset, width, height, centerX, centerY, dataArray, time, currentConfig.primaryColor, currentConfig.secondaryColor);
+          break;
         case 'NCS Circle':
           drawNCSCircle(ctx, centerX, centerY, dataArray, pulse, time, currentConfig.primaryColor, currentConfig.secondaryColor);
           break;
@@ -1003,90 +1020,6 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       });
 
       ctx.restore();
-
-      // --- SYNCED LYRICS OVERLAY (export) ---
-      if (lyricsEnabledRef.current && lrcLinesRef.current.length > 0) {
-        const lrcTime = time + lyricsOffsetRef.current;
-        const lrcLines = lrcLinesRef.current;
-        const lrcStyle = lyricsStyleRef.current;
-        const lrcFontSize = lyricsFontSizeRef.current * (width / 1920);
-        const lrcMaxLines = lyricsLinesRef.current;
-        const lrcShowSections = lyricsShowSectionsRef.current;
-        const lrcX = (currentConfig.lyricsX / 100) * width;
-        const lrcY = (currentConfig.lyricsY / 100) * height;
-
-        let lrcIdx = -1;
-        for (let li = lrcLines.length - 1; li >= 0; li--) {
-          if (lrcTime >= lrcLines[li].time) { lrcIdx = li; break; }
-        }
-
-        if (lrcIdx >= 0) {
-          ctx.save();
-          ctx.font = `bold ${lrcFontSize}px Inter, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          const lrcLine = lrcLines[lrcIdx];
-
-          if (lrcStyle === 'karaoke' && !(!lrcShowSections && lrcLine.isSection)) {
-            const nextT = Math.min(lrcIdx + 1 < lrcLines.length ? lrcLines[lrcIdx + 1].time : lrcLine.time + 5, lrcLine.time + 5);
-            // Word times drive the sweep when the file has them; a line time
-            // alone can only be swept linearly, and that is what drifts.
-            const prog = lineProgress(lrcLine, lrcTime, nextT);
-            // Hide line if fully sung (prog=1) for more than 1s
-            if (prog >= 1 && lrcTime > nextT + 1) { /* skip — line already sung */ } else {
-            const m = ctx.measureText(lrcLine.text);
-            const bx = lrcX - m.width / 2;
-            const pw = m.width + lrcFontSize * 0.8;
-            const ph = lrcFontSize * 1.3;
-            ctx.fillStyle = `rgba(${parseInt(lyricsBgColorRef.current.slice(1,3),16)},${parseInt(lyricsBgColorRef.current.slice(3,5),16)},${parseInt(lyricsBgColorRef.current.slice(5,7),16)}, ${lyricsBgOpacityRef.current/100})`;
-            ctx.beginPath(); ctx.roundRect(lrcX - pw/2, lrcY - lrcFontSize*0.15, pw, ph, ph/2); ctx.fill();
-            ctx.textAlign = 'left';
-            ctx.fillStyle = `${lyricsColorRef.current}4d`;
-            ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 2;
-            ctx.strokeText(lrcLine.text, bx, lrcY); ctx.fillText(lrcLine.text, bx, lrcY);
-            ctx.save();
-            ctx.beginPath(); ctx.rect(bx, lrcY - lrcFontSize*0.2, m.width * prog, lrcFontSize*1.4); ctx.clip();
-            ctx.fillStyle = lyricsHighlightColorRef.current;
-            ctx.strokeText(lrcLine.text, bx, lrcY); ctx.fillText(lrcLine.text, bx, lrcY);
-            ctx.restore();
-            }
-          } else if (lrcStyle === 'scroll' && !(!lrcShowSections && lrcLine.isSection)) {
-            const nextT = Math.min(lrcIdx + 1 < lrcLines.length ? lrcLines[lrcIdx + 1].time : lrcLine.time + 5, lrcLine.time + 5);
-            // Word times drive the sweep when the file has them; a line time
-            // alone can only be swept linearly, and that is what drifts.
-            const prog = lineProgress(lrcLine, lrcTime, nextT);
-            const m = ctx.measureText(lrcLine.text);
-            const scrollOff = prog * (m.width + width * 0.5);
-            ctx.fillStyle = `rgba(${parseInt(lyricsBgColorRef.current.slice(1,3),16)},${parseInt(lyricsBgColorRef.current.slice(3,5),16)},${parseInt(lyricsBgColorRef.current.slice(5,7),16)}, ${lyricsBgOpacityRef.current/100})`;
-            ctx.fillRect(0, lrcY - lrcFontSize*0.15, width, lrcFontSize*1.3);
-            ctx.textAlign = 'left';
-            ctx.fillStyle = lyricsColorRef.current;
-            ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.lineWidth = 2;
-            ctx.strokeText(lrcLine.text, width - scrollOff, lrcY);
-            ctx.fillText(lrcLine.text, width - scrollOff, lrcY);
-          } else {
-            const lineH = lrcFontSize * 1.6;
-            const vis: {text:string; isCur:boolean}[] = [];
-            for (let o = 0; o < lrcMaxLines && lrcIdx + o < lrcLines.length; o++) {
-              const l = lrcLines[lrcIdx + o];
-              if (!lrcShowSections && l.isSection) continue;
-              vis.push({text: l.text, isCur: o === 0});
-            }
-            const bY = lrcY - (lineH * vis.length) / 2;
-            vis.forEach((v, vi) => {
-              const y = bY + vi * lineH;
-              const a = v.isCur ? 1.0 : 0.4;
-              const m = ctx.measureText(v.text);
-              ctx.fillStyle = `rgba(${parseInt(lyricsBgColorRef.current.slice(1,3),16)},${parseInt(lyricsBgColorRef.current.slice(3,5),16)},${parseInt(lyricsBgColorRef.current.slice(5,7),16)}, ${(lyricsBgOpacityRef.current/100)*a})`;
-              ctx.beginPath(); ctx.roundRect(lrcX - (m.width+lrcFontSize*0.8)/2, y-lrcFontSize*0.15, m.width+lrcFontSize*0.8, lrcFontSize*1.3, lrcFontSize*0.65); ctx.fill();
-              ctx.fillStyle = `rgba(${parseInt(lyricsColorRef.current.slice(1,3),16)},${parseInt(lyricsColorRef.current.slice(3,5),16)},${parseInt(lyricsColorRef.current.slice(5,7),16)}, ${a})`;
-              ctx.strokeStyle = `rgba(0,0,0,${0.8*a})`; ctx.lineWidth = 3;
-              ctx.strokeText(v.text, lrcX, y); ctx.fillText(v.text, lrcX, y);
-            });
-          }
-          ctx.restore();
-        }
-      }
 
       // Apply post-processing effects
       if (currentEffects.scanlines || currentEffects.cctv) {
@@ -1200,6 +1133,18 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         ctx.fillRect(0, height - barHeight, width, barHeight);
       }
 
+      if (lyricsEnabledRef.current && lrcLinesRef.current.length > 0) {
+      drawVideoLyrics(ctx, lrcLinesRef.current, {
+        width, height, x: currentConfig.lyricsX / 100 * width, y: currentConfig.lyricsY / 100 * height,
+        fontSize: lyricsFontSizeRef.current * Math.min(width, height) / 1080,
+        style: lyricsStyleRef.current, maxLines: lyricsLinesRef.current, showSections: lyricsShowSectionsRef.current,
+        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: lyricsBgOpacityRef.current,
+        highlight: lyricsHighlightColorRef.current, time: sourceTime + lyricsOffsetRef.current,
+        letterbox: currentEffects.letterbox ? height * .12 * currentIntensities.letterbox : 0,
+        
+      });
+    }
+
       // Straight to the GPU encoder when the machine has one; the JPEG round
       // trip below is the fallback, and it is what made this slow.
       if (outputContext) outputContext.drawImage(canvas, 0, 0, outWidth, outHeight);
@@ -1277,15 +1222,16 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       });
       const audioExtension = audioSource.toLowerCase().includes('.wav') ? 'wav' : 'mp3';
       await ffmpeg.writeFile('video.mp4', silent);
-      await ffmpeg.writeFile(`audio.${audioExtension}`, new Uint8Array(await (await fetch(audioSource)).arrayBuffer()));
-      await ffmpeg.exec([
+      await ffmpeg.writeFile(`audio.${audioExtension}`, new Uint8Array(audioDataCopy));
+      const muxExit = await ffmpeg.exec([
         '-i', 'video.mp4',
         '-i', `audio.${audioExtension}`,
         // The picture is already H.264: copy it rather than encode it twice.
-        '-c:v', 'copy', '-c:a', 'aac', '-b:a', audioBitrate, '-shortest',
+        '-c:v', 'copy', ...tempoArgs, '-c:a', 'aac', '-b:a', audioBitrate, '-shortest',
         '-movflags', '+faststart',
         'out.mp4',
       ]);
+      if (muxExit !== 0) throw new Error('Audio/video mux failed: ' + muxExit);
       const merged = (await ffmpeg.readFile('out.mp4')) as Uint8Array;
       if (merged.length === 0) throw new Error('The encoder produced an empty file.');
       await finishExport(new Blob([merged as Uint8Array<ArrayBuffer>], { type: 'video/mp4' }));
@@ -1314,7 +1260,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     const audioSource = song.audioUrl || (song as unknown as { audio_url?: string }).audio_url || '';
     const audioExtension = audioSource.toLowerCase().includes('.wav') ? 'wav' : 'mp3';
     if (audioSource) {
-      const audioBytes = new Uint8Array(await (await fetch(audioSource)).arrayBuffer());
+      const audioBytes = new Uint8Array(audioDataCopy);
       await ffmpeg.writeFile(`audio.${audioExtension}`, audioBytes);
     }
 
@@ -1323,11 +1269,12 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       '-i', 'frame%06d.jpg',
       ...(audioSource ? ['-i', `audio.${audioExtension}`] : []),
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-      ...(audioSource ? ['-c:a', 'aac', '-b:a', audioBitrate, '-shortest'] : []),
+      ...(audioSource ? [...tempoArgs, '-c:a', 'aac', '-b:a', audioBitrate, '-shortest'] : []),
       '-movflags', '+faststart',
       'out.mp4',
     ];
-    await ffmpeg.exec(encodeArguments);
+    const encodeExit = await ffmpeg.exec(encodeArguments);
+    if (encodeExit !== 0) throw new Error('Video encoding failed: ' + encodeExit);
 
     const outputData = (await ffmpeg.readFile('out.mp4')) as Uint8Array;
     if (outputData.length === 0) {
@@ -1377,7 +1324,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     const height = canvas.height;
     const centerX = (currentConfig.visualizerX / 100) * width;
     const centerY = (currentConfig.visualizerY / 100) * height;
-    const time = Date.now() / 1000;
+    const time = (audioRef.current?.currentTime ?? 0) / videoSpeed(currentConfig.playbackSpeed);
 
     // Data
     const bufferLength = analyserRef.current.frequencyBinCount;
@@ -1441,6 +1388,9 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     }
 
     switch(currentConfig.preset) {
+        default:
+          if (isExtraVideoPreset(currentConfig.preset)) drawExtraVideoPreset(ctx, currentConfig.preset, width, height, centerX, centerY, dataArray, time, currentConfig.primaryColor, currentConfig.secondaryColor);
+          break;
         case 'NCS Circle':
             drawNCSCircle(ctx, centerX, centerY, dataArray, pulse, time, currentConfig.primaryColor, currentConfig.secondaryColor);
             break;
@@ -1535,141 +1485,6 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     }
 
     ctx.restore();
-
-    // --- 3.5 SYNCED LYRICS OVERLAY ---
-    if (lyricsEnabledRef.current && lrcLinesRef.current.length > 0) {
-      const currentTime = (audioRef.current?.currentTime ?? 0) + lyricsOffsetRef.current;
-      const lines = lrcLinesRef.current;
-      const showSections = lyricsShowSectionsRef.current;
-      const fontSize = lyricsFontSizeRef.current * (width / 1920);
-      const maxLines = lyricsLinesRef.current;
-      const style = lyricsStyleRef.current;
-      const position = lyricsPositionRef.current;
-
-      // Find current line index
-      let currentIdx = -1;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        if (currentTime >= lines[i].time) { currentIdx = i; break; }
-      }
-
-      if (currentIdx >= 0) {
-        const lineHeight = fontSize * 1.6;
-        const lyricsXPos = (currentConfig.lyricsX / 100) * width;
-        const lyricsYPos = (currentConfig.lyricsY / 100) * height;
-
-        ctx.save();
-        ctx.font = `bold ${fontSize}px Inter, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-
-        if (style === 'scroll') {
-          // --- SCROLL: horizontal scrolling text ---
-          const line = lines[currentIdx];
-          if (!showSections && line.isSection) { /* skip */ } else {
-            const metrics = ctx.measureText(line.text);
-            const nextTime = Math.min(currentIdx + 1 < lines.length ? lines[currentIdx + 1].time : line.time + 5, line.time + 5);
-            const progress = Math.min(1, (currentTime - line.time) / (nextTime - line.time));
-            const scrollOffset = progress * (metrics.width + width * 0.5);
-            const x = width - scrollOffset;
-
-            ctx.fillStyle = `rgba(${parseInt(lyricsBgColorRef.current.slice(1,3),16)},${parseInt(lyricsBgColorRef.current.slice(3,5),16)},${parseInt(lyricsBgColorRef.current.slice(5,7),16)}, ${lyricsBgOpacityRef.current/100})`;
-            const pillH = fontSize * 1.3;
-            ctx.fillRect(0, lyricsYPos - fontSize * 0.15, width, pillH);
-
-            ctx.fillStyle = lyricsColorRef.current;
-            ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-            ctx.lineWidth = 2;
-            ctx.textAlign = 'left';
-            ctx.strokeText(line.text, x, lyricsYPos);
-            ctx.fillText(line.text, x, lyricsYPos);
-          }
-
-        } else if (style === 'karaoke') {
-          // --- KARAOKE: progressive fill left-to-right ---
-          const line = lines[currentIdx];
-          if (!showSections && line.isSection) { /* skip */ } else {
-            const nextTime = Math.min(currentIdx + 1 < lines.length ? lines[currentIdx + 1].time : line.time + 5, line.time + 5);
-            const progress = Math.min(1, (currentTime - line.time) / (nextTime - line.time));
-            if (progress >= 1 && currentTime > nextTime + 1) { /* skip — already sung */ } else {
-            const metrics = ctx.measureText(line.text);
-            const textW = metrics.width;
-            const baseX = lyricsXPos - textW / 2;
-
-            // Background pill
-            const pillW = textW + fontSize * 0.8;
-            const pillH = fontSize * 1.3;
-            ctx.fillStyle = `rgba(${parseInt(lyricsBgColorRef.current.slice(1,3),16)},${parseInt(lyricsBgColorRef.current.slice(3,5),16)},${parseInt(lyricsBgColorRef.current.slice(5,7),16)}, ${lyricsBgOpacityRef.current/100})`;
-            ctx.beginPath();
-            ctx.roundRect(lyricsXPos - pillW / 2, lyricsYPos - fontSize * 0.15, pillW, pillH, pillH / 2);
-            ctx.fill();
-
-            // Dim text (full line)
-            ctx.textAlign = 'left';
-            ctx.fillStyle = `${lyricsColorRef.current}4d`;
-            ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-            ctx.lineWidth = 2;
-            ctx.strokeText(line.text, baseX, lyricsYPos);
-            ctx.fillText(line.text, baseX, lyricsYPos);
-
-            // Highlighted portion (clip to progress)
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(baseX, lyricsYPos - fontSize * 0.2, textW * progress, fontSize * 1.4);
-            ctx.clip();
-            ctx.fillStyle = lyricsHighlightColorRef.current;
-            ctx.strokeStyle = 'rgba(0,0,0,0.8)';
-            ctx.lineWidth = 2;
-            ctx.strokeText(line.text, baseX, lyricsYPos);
-            ctx.fillText(line.text, baseX, lyricsYPos);
-            ctx.restore();
-            }
-          }
-
-        } else {
-          // --- LINES: default style (multi-line with fade) ---
-          const visibleLines: { text: string; isCurrent: boolean }[] = [];
-          for (let offset = 0; offset < maxLines && currentIdx + offset < lines.length; offset++) {
-            const line = lines[currentIdx + offset];
-            if (!showSections && line.isSection) continue;
-            visibleLines.push({ text: line.text, isCurrent: offset === 0 });
-          }
-
-          const baseY = lyricsYPos - (lineHeight * visibleLines.length) / 2;
-
-          visibleLines.forEach((line, i) => {
-            const y = baseY + i * lineHeight;
-            const alpha = line.isCurrent ? 1.0 : 0.4;
-
-            const metrics = ctx.measureText(line.text);
-            const pillWidth = metrics.width + fontSize * 0.8;
-            const pillHeight = fontSize * 1.3;
-            ctx.fillStyle = `rgba(0, 0, 0, ${0.5 * alpha})`;
-            ctx.beginPath();
-            ctx.roundRect(lyricsXPos - pillWidth / 2, y - fontSize * 0.15, pillWidth, pillHeight, pillHeight / 2);
-            ctx.fill();
-
-            ctx.fillStyle = `rgba(255, 255, 255, ${alpha})`;
-            ctx.strokeStyle = `rgba(0, 0, 0, ${0.8 * alpha})`;
-            ctx.lineWidth = 3;
-            ctx.strokeText(line.text, lyricsXPos, y);
-            ctx.fillText(line.text, lyricsXPos, y);
-          });
-        }
-
-        // Selection frame
-        if (activeLayerId === '__lyrics__') {
-            ctx.strokeStyle = '#ec4899';
-            ctx.lineWidth = 2;
-            ctx.setLineDash([6, 4]);
-            const frameW = width * 0.5;
-            const frameH = lineHeight * 2;
-            ctx.strokeRect(lyricsXPos - frameW / 2, lyricsYPos - frameH / 2, frameW, frameH);
-            ctx.setLineDash([]);
-        }
-
-        ctx.restore();
-      }
-    }
 
     // --- 4. POST-PROCESSING EFFECTS ---
     
@@ -1800,6 +1615,17 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
         ctx.fillRect(0, height - barHeight, width, barHeight);
     }
 
+    if (lyricsEnabledRef.current && lrcLinesRef.current.length > 0) {
+      drawVideoLyrics(ctx, lrcLinesRef.current, {
+        width, height, x: currentConfig.lyricsX / 100 * width, y: currentConfig.lyricsY / 100 * height,
+        fontSize: lyricsFontSizeRef.current * Math.min(width, height) / 1080,
+        style: lyricsStyleRef.current, maxLines: lyricsLinesRef.current, showSections: lyricsShowSectionsRef.current,
+        color: lyricsColorRef.current, background: lyricsBgColorRef.current, opacity: lyricsBgOpacityRef.current,
+        highlight: lyricsHighlightColorRef.current, time: (audioRef.current?.currentTime ?? 0) + lyricsOffsetRef.current,
+        letterbox: currentEffects.letterbox ? height * .12 * currentIntensities.letterbox : 0,
+        selected: activeLayerId === '__lyrics__',
+      });
+    }
     animationRef.current = requestAnimationFrame(renderLoop);
   };
 
@@ -2188,7 +2014,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     },
     background: { type: backgroundType, image: customImage ? 'set' : null, video: videoUrl || null },
     album_art: customAlbumArt ? 'set' : 'the song cover',
-    playback: { playing: isPlaying, position_seconds: playbackTime, duration_seconds: playbackDuration || audioRef.current?.duration || 0 },
+    playback: { playing: isPlaying, position_seconds: playbackTime, duration_seconds: playbackDuration || audioRef.current?.duration || 0, speed: config.playbackSpeed, output_duration_seconds: (playbackDuration || audioRef.current?.duration || 0) / videoSpeed(config.playbackSpeed) },
     export: { running: isExporting, progress: exportProgress, stage: exportStage, saved: savedVideo, error: agentExportError },
   });
   const requireOpen = () => {
@@ -2216,6 +2042,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     if (nextConfig?.aspectRatio !== undefined && !(String(nextConfig.aspectRatio) in RESOLUTIONS)) throw new Error(`Aspect ratios: ${Object.keys(RESOLUTIONS).join(', ')}.`);
     if (nextConfig?.outputSize !== undefined && !(OUTPUT_SIZES as readonly number[]).includes(Number(nextConfig.outputSize))) throw new Error(`Output sizes: ${OUTPUT_SIZES.join(', ')}.`);
     if (nextConfig?.audioBitrate !== undefined && !(AUDIO_BITRATES as readonly number[]).includes(Number(nextConfig.audioBitrate))) throw new Error(`Audio bitrates: ${AUDIO_BITRATES.join(', ')} kbps.`);
+    if (nextConfig?.playbackSpeed !== undefined) nextConfig.playbackSpeed = videoSpeed(Number(nextConfig.playbackSpeed));
     if (nextConfig) setConfig(current => ({ ...current, ...nextConfig }));
     if (nextEffects) setEffects(current => ({ ...current, ...nextEffects }));
     if (nextIntensities) setIntensities(current => ({ ...current, ...nextIntensities }));
@@ -2415,7 +2242,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                 <div className={`p-2 rounded-full ${config.preset === preset.id ? 'bg-pink-500 text-white' : 'bg-black/40 text-zinc-500'}`}>
                                     {preset.icon}
                                 </div>
-                                <span className="text-xs font-medium">{t(preset.labelKey)}</span>
+                                <span className="text-xs font-medium">{preset.labelKey ? t(preset.labelKey) : preset.id}</span>
                             </button>
                         ))}
                     </div>
@@ -2772,12 +2599,13 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                                         </div>}
 
                                         {/* Font size */}
+                                        <p className="text-[11px] text-zinc-400">Long lyrics automatically page at word boundaries. Portrait videos reserve space around the edges for mobile overlays.</p>
                                         <div>
                                             <div className="flex justify-between">
                                                 <label className="text-[10px] text-zinc-500">{t('fontSize') || 'Font Size'}</label>
-                                                <NumberField value={lyricsFontSize} min={24} max={72} step={1} label={t('fontSize') || 'Font Size'} format={number => `${number}px`} onChange={setLyricsFontSize} className="w-12" />
+                                                <NumberField value={lyricsFontSize} min={24} max={160} step={1} label={t('fontSize') || 'Font Size'} format={number => `${number}px`} onChange={setLyricsFontSize} className="w-12" />
                                             </div>
-                                            <input type="range" min={24} max={72} value={lyricsFontSize} onChange={e => setLyricsFontSize(Number(e.target.value))} className="w-full accent-pink-500 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer" />
+                                            <input type="range" min={24} max={160} value={lyricsFontSize} onChange={e => setLyricsFontSize(Number(e.target.value))} className="w-full accent-pink-500 h-1 bg-zinc-700 rounded-lg appearance-none cursor-pointer" />
                                         </div>
 
                                         {/* Colors — all in one row */}
@@ -2909,6 +2737,11 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
             {/* Footer */}
             <div className="p-4 md:p-6 border-t border-white/5 bg-black/20 space-y-3 safe-area-inset-bottom">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs"><label htmlFor="video-export-speed">Playback / export speed</label><button type="button" disabled={isExporting} onClick={() => setConfig(c => ({ ...c, playbackSpeed: 1 }))} className="text-pink-400">{config.playbackSpeed.toFixed(2)}× · Reset</button></div>
+                <input id="video-export-speed" aria-label="Playback and export speed" type="range" min={VIDEO_SPEED_MIN} max={VIDEO_SPEED_MAX} step={0.05} disabled={isExporting} value={config.playbackSpeed} onChange={event => setConfig(c => ({ ...c, playbackSpeed: videoSpeed(Number(event.target.value)) }))} className="w-full accent-pink-500" />
+                <p className="text-[10px] text-zinc-400">Pitch preserved · MP4 length: {Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) / 60)}:{String(Math.floor(playbackDuration / videoSpeed(config.playbackSpeed) % 60)).padStart(2, '0')}</p>
+              </div>
                  {ffmpegLoading ? (
                      <div className="w-full bg-zinc-800 rounded-xl h-12 flex items-center justify-center px-4">
                          <div className="flex items-center gap-2 text-white font-bold text-sm">
