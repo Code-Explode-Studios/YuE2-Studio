@@ -6,7 +6,7 @@ import { albumRequests, albumTrackError, type AlbumTrack } from './albumCreator'
 
 export type AlbumJob = { id: string; request: YueRequest; status: 'waiting' | 'sending' | 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown'; jobId?: string; error?: string };
 export function useAlbumCreator({ generate, busy, paused, engineKey }: {
-  generate: (request: YueRequest) => Promise<string | null>;
+  generate: (request: YueRequest) => Promise<string | null | undefined>;
   busy: boolean; paused: boolean; engineKey: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -85,6 +85,7 @@ export function useAlbumCreator({ generate, busy, paused, engineKey }: {
     update(next.id, { status: 'sending' });
     void generate(next.request).then(jobId => {
       if (jobId) update(next.id, { jobId, status: 'queued' });
+      else if (jobId === null) { update(next.id, { status: 'failed', error: 'The server rejected the request. Review the Studio error before retrying.' }); setRunning(false); }
       else { update(next.id, { status: 'unknown', error: 'Submission was not confirmed. Check the main generation queue before retrying.' }); setRunning(false); }
     }).catch(error => { update(next.id, { status: 'unknown', error: String(error) }); setRunning(false); })
       .finally(() => { sending.current = false; });
@@ -99,9 +100,10 @@ export function useAlbumCreator({ generate, busy, paused, engineKey }: {
     update(id, { status: 'waiting', jobId: undefined, error: undefined });
   };
   const cancelPending = () => { setRunning(false); setJobs(old => old.map(j => j.status === 'waiting' ? {...j,status:'cancelled'} : j)); };
+  const abandonUnknown = (id: string) => { if (!running && !sending.current) update(id, { status: 'cancelled', error: 'Tracking dismissed; any accepted server job was not cancelled.' }); };
   const clear = () => { if (locked) return; setJobs([]); setAlbum(null); setMessage(''); };
   return { open,setOpen,tracks,setTracks,selected,setSelected,name,setName,destination,setDestination,variations,setVariations,randomize,setRandomize,
-    jobs,running,starting,locked,message,setMessage,album,start,resume,retry,cancelPending,clear,pause:()=>setRunning(false),
+    jobs,running,starting,locked,message,setMessage,album,start,resume,retry,cancelPending,abandonUnknown,clear,pause:()=>setRunning(false),
     engineMatches: snapshotEngine.current === engineKey };
 }
 export type AlbumCreatorState = ReturnType<typeof useAlbumCreator>;
