@@ -14,6 +14,8 @@ import { libraryChanged, queryClient, SELF_READ, useActivity, useAssistantStatus
 import { hasSungLines, karaokeReason, recogniseLyricsFrom } from '../services/karaoke';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SavedGenrePicker } from './SavedGenres';
+import { AlbumCreatorControls, type AlbumEngine } from './AlbumCreator';
+import type { AlbumCreatorState } from '../services/useAlbumCreator';
 import { enginePauseStrings } from '../i18n/enginePause';
 import { toolResultStrings } from '../i18n/toolResult';
 import { AUTO_DURATION, durationAfterLoad, isAutoDuration, keptDurationText, scoreSeconds } from '../services/createDuration';
@@ -139,6 +141,8 @@ export type CreateRequest =
 
 interface CreatePanelProps {
   onGenerate: (request: YueRequest) => void;
+  albumCreator: AlbumCreatorState;
+  onAlbumModel: (model: { key: string; textLimit: number | undefined }) => void;
   onCancelJob?: (jobId: string) => Promise<void>;
   onCancelAll?: () => void;
   musicEngine?: MusicEngine;
@@ -712,7 +716,7 @@ function goToField(field?: string): boolean {
   return true;
 }
 
-export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJob, onCancelAll, musicEngine = 'local', onMusicEngineChange, onOpenEngines, isGenerating, generationPaused = false, activeJobCount = 0, queueBusy = isGenerating || activeJobCount > 0, queuedScoreComposition, initialData, request, playlists, onCreatePlaylist, playlistId, onChoosePlaylist }) => {
+export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreator, onAlbumModel, onCancelJob, onCancelAll, musicEngine = 'local', onMusicEngineChange, onOpenEngines, isGenerating, generationPaused = false, activeJobCount = 0, queueBusy = isGenerating || activeJobCount > 0, queuedScoreComposition, initialData, request, playlists, onCreatePlaylist, playlistId, onChoosePlaylist }) => {
   const { t, language, songCount } = useI18n();
   const createLocale = createTextStrings[language];
   const cfgScaleLabel = language === 'en' ? t('cfgScale') : createLocale.createCfgScale;
@@ -1761,6 +1765,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     return read.signal;
   };
   const selectMode = (next: typeof mode) => {
+    albumCreator.setOpen(false);
     if (next !== 'cover') cancelCoverRead();
     if (next !== mode) invalidateMelodyPick();
     setMode(next);
@@ -3266,6 +3271,31 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     return system[0] ?? wait[0] ?? field[0] ?? null;
   };
   const block = createBlock();
+  const albumKey = yue ? selectionKey : native.profile?.id ?? '';
+  const albumTextLimit = aceFlash ? flashTextLimit : undefined;
+  useEffect(() => onAlbumModel({ key: albumKey, textLimit: albumTextLimit }), [albumKey, albumTextLimit, onAlbumModel]);
+  const albumEngine: AlbumEngine = (() => {
+    const unavailable = (reason: string): AlbumEngine => ({ base: null, reason, textLimit: albumTextLimit });
+    if (!yue && !aceFlash) return unavailable('Album Creator currently supports YuE2 and ACE Music V1 Flash. Choose one of those engines.');
+    if (forever) return unavailable('Turn off continuous generation before starting an album.');
+    if (pair.blocked || !modelReady || generationPaused || (yue && enginePaused)) return unavailable('Load the selected engine and resume generation first.');
+    if (queueBusy) return unavailable('Wait for the current generation queue to finish before starting a new album.');
+    if (yue) {
+      const settings = buildRequest();
+      const base: YueRequest = { style: '', lyrics: '', music_source: { kind: 'local' }, output_format: settings.output_format,
+        duration_seconds: settings.duration_seconds, steps: settings.steps, solver: settings.solver, cfg_scale: settings.cfg_scale,
+        cot: effectiveCot, abc_sampling: settings.abc_sampling, semantic_sampling: settings.semantic_sampling,
+        mp3_bitrate: settings.mp3_bitrate, fade_in: settings.fade_in, fade_out: settings.fade_out,
+        companion_scale: settings.companion_scale, seed: pinnedGenerationSeed(seed) ?? 0, lm_seed: pinnedGenerationSeed(lmSeed) ?? 0 };
+      if (!instrumental && settings.adapters) base.adapters = settings.adapters;
+      return { base };
+    }
+    if (!native.profile || !nativeEngine) return unavailable('Select a Flash model.');
+    if (native.settings.duration_seconds?.trim() && (!(Number(native.settings.duration_seconds) >= 1) || Number(native.settings.duration_seconds) > 600)) return unavailable('Flash duration must be 1–600 seconds.');
+    const settings = nativeGenerationSettings(nativeEngine, { seed: native.settings.seed, duration_seconds: native.settings.duration_seconds, output_format: native.settings.output_format });
+    return { textLimit: albumTextLimit, base: { ...settings, style: '', lyrics: '', music_source: { kind: 'audio_cpp', model: native.profile.id },
+      ...(officialFlash && flashExtendedText ? { flash_extended_text: true } : {}), ...(flashGguf ? { flash_memory_saver: flashMemorySaver } : {}) } };
+  })();
   /** Held for the studio's reason: said on the button's tip; a click says it once more as the studio's toast. */
   const unavailable = block !== null && block.kind !== 'field';
   /** The field a click on Create found empty; its error stays under it until the field is filled. */
@@ -3280,6 +3310,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     return () => fields.forEach(element => element.removeAttribute('aria-invalid'));
   }, [openIssue]);
   const submit = () => {
+    if (albumCreator.open) return;
     const reason = createBlock();
     if (reason?.kind === 'field') {
       setFieldIssue(reason.field ?? null);
@@ -3904,7 +3935,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
     <section className="flex min-h-0 w-full flex-1 flex-col overscroll-contain bg-zinc-50 text-zinc-900 dark:bg-suno-panel dark:text-white [@media(max-height:720px)]:overflow-y-auto custom-scrollbar"
       onKeyDown={event => {
         if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.defaultPrevented) return;
-        if (newPlaylistOpen || editorOpen || expandedText || takeChoiceOpen || pendingLyrics !== null) return;
+        if (albumCreator.open || newPlaylistOpen || editorOpen || expandedText || takeChoiceOpen || pendingLyrics !== null) return;
         if ((event.target as HTMLElement).closest('[role="dialog"], [role="menu"], [data-own-enter]')) return;
         event.preventDefault();
         submit();
@@ -4007,6 +4038,15 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             {flashGguf && <div className="space-y-2 mt-2"><Switch checked={flashMemorySaver} onChange={setFlashMemorySaver} label="Memory saver" />
               <p className="text-xs text-zinc-500">Experimental GGUF source build. Weights load on Create and release after each song. Covers and extended lyrics currently require the official version.</p></div>}
           </Card>}
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-300 bg-zinc-200 p-1 dark:border-white/5 dark:bg-black/40" role="tablist" aria-label="Create mode">
+            {(yue ? ['studio','cover','simple','album'] as const : ['studio','album'] as const).map(value => <button key={value} type="button" role="tab"
+              aria-selected={value === 'album' ? albumCreator.open : !albumCreator.open && (!yue || mode === value)}
+              onClick={() => { if (value === 'album') { stopForever(); albumCreator.setOpen(true); } else selectMode(value); }}
+              className={`rounded-md px-1 py-1.5 text-xs font-semibold transition-colors ${(value === 'album' ? albumCreator.open : !albumCreator.open && (!yue || mode === value)) ? 'bg-white text-black shadow-xs dark:bg-zinc-800 dark:text-white' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-300'}`}>
+              {value === 'album' ? 'Album Creator' : value === 'studio' ? t('studioMode') : value === 'cover' ? tt('coverMode') : t('simpleMode')}
+            </button>)}
+          </div>
+          {albumCreator.open ? <AlbumCreatorControls album={albumCreator} playlists={playlists} engine={albumEngine} /> : <>
           {!yue ? (
             <>
               {nativeEngine ? nativeCardNeeded && (
@@ -4282,20 +4322,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
               action={enginePaused && !engineAction ? { label: engineControl.resume, run: () => void changeEnginePause() } : undefined} />
           )}
 
-          <div className="flex items-center rounded-lg border border-zinc-300 bg-zinc-200 p-1 dark:border-white/5 dark:bg-black/40" role="tablist">
-            {(['studio', 'cover', 'simple'] as const).map(value => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={mode === value}
-                onClick={() => selectMode(value)}
-                className={`flex-1 rounded-md py-1.5 text-xs font-semibold transition-all ${mode === value ? 'bg-white text-black shadow-xs dark:bg-zinc-800 dark:text-white' : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-300'}`}
-              >
-                {value === 'studio' ? t('studioMode') : value === 'cover' ? tt('coverMode') : t('simpleMode')}
-              </button>
-            ))}
-          </div>
+
 
           {mode === 'simple' && !assistantReady && (
             <Card title={t('songIdea')}>
@@ -5008,10 +5035,11 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
             </div>
           </Card>}
           {error && <div ref={errorBox}><ErrorNote text={error.title} detail={error.detail} onClose={() => setError(null)} /></div>}
+          </>}
         </div>
       </div>
 
-      <footer className="shrink-0 border-t border-zinc-200 bg-zinc-50/95 p-4 backdrop-blur-sm dark:border-white/5 dark:bg-suno-panel/95">
+      {!albumCreator.open && <footer className="shrink-0 border-t border-zinc-200 bg-zinc-50/95 p-4 backdrop-blur-sm dark:border-white/5 dark:bg-suno-panel/95">
         {yue && takeChoiceOpen && (
           <div role="dialog" aria-label={tt('takeTitle')} className="mb-3 rounded-xl border border-pink-300/50 bg-pink-50 p-3 text-xs leading-5 text-zinc-700 dark:border-pink-500/25 dark:bg-pink-500/10 dark:text-zinc-200">
             <p className="font-semibold text-zinc-900 dark:text-white">{tt('takeTitle')}</p>
@@ -5108,7 +5136,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, onCancelJo
           <a href={`#${scoreProblemId}`} className="underline" onClick={event => { event.preventDefault(); goToField('score'); }}>{tt('scoreGoTo')}</a>
         </p>}
         <span className="sr-only" aria-live="polite">{activeJobCount > 0 ? createText.inQueue(activeJobCount) : ''}</span>
-      </footer>
+      </footer>}
       {(yue || packedYue) && editorOpen && editorBase && !compositionLocked && (
         <MidiEditor
           source={{
