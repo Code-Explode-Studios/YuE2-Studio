@@ -3,7 +3,7 @@ import { getCurrentLrcIndex, lineProgress, type LrcLine } from './lrc-parser';
 export interface LyricPage { text: string; start: number; end: number }
 
 /** Keep original character positions for the karaoke sweep. Split overlong
- * words on grapheme boundaries rather than losing any part of the lyric. */
+ * words on Unicode code point boundaries rather than losing any part of the lyric. */
 export function lyricPages(text: string, maxWidth: number, measure: (text: string) => number): LyricPage[] {
   const pages: LyricPage[] = [];
   const tokens = Array.from(text.matchAll(/\S+/gu));
@@ -100,8 +100,8 @@ export function drawVideoLyrics(ctx: CanvasRenderingContext2D, source: LrcLine[]
   let consumed = 0, letters = 0;
   for (const char of line.text) {
     if (!/\s/u.test(char)) {
-      if (letters + 1 > consumedLetters) { consumed += consumedLetters - letters; break; }
-      letters++;
+      if (letters + char.length > consumedLetters) { consumed += consumedLetters - letters; break; }
+      letters += char.length;
     }
     consumed += char.length;
   }
@@ -116,7 +116,10 @@ export function drawVideoLyrics(ctx: CanvasRenderingContext2D, source: LrcLine[]
     ctx.strokeText(line.text,x,y); ctx.fillText(line.text,x,y);
   } else if (pageIndex >= 0) {
     const page = pages[pageIndex];
-    const fraction = Math.max(0, Math.min(1, (consumed-page.start) / Math.max(1,page.end-page.start)));
+    const within = Math.max(0, Math.min(page.text.length, consumed-page.start));
+    const whole = Math.floor(within);
+    const filledWidth = measure(page.text.slice(0, whole)) + (measure(page.text.slice(0, Math.min(page.text.length, whole+1))) - measure(page.text.slice(0, whole))) * (within-whole);
+    const fraction = Math.max(0, Math.min(1, filledWidth / Math.max(1, measure(page.text))));
     draw(page.text, 0, fraction, 1, o.style === 'karaoke');
     if (o.style === 'lines') {
       const following = [...pages.slice(pageIndex+1), ...lines.slice(index+1,index+count).flatMap(l => lyricPages(l.text,b.maxWidth,measure))];
