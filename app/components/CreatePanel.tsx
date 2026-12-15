@@ -1917,6 +1917,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
   useEffect(() => {
     if (!initialData?.song || appliedReuse.current === initialData.timestamp) return;
     appliedReuse.current = initialData.timestamp;
+    albumCreator.setOpen(false);
     promptRead.current += 1;
     cancelCoverRead();
     setFileProblem(null);
@@ -2060,6 +2061,7 @@ export const CreatePanel: React.FC<CreatePanelProps> = ({ onGenerate, albumCreat
     if (!request || appliedRequest.current === request.id) return;
     if (request.kind === 'lyrics' && lyricsProfilePending) return;
     appliedRequest.current = request.id;
+    albumCreator.setOpen(false);
     if (request.kind === 'style') {
       setStyle(request.text);
       if (mode === 'simple') setMode('studio');
