@@ -50,15 +50,16 @@ vec3 city(vec2 p){
    material=vec3(.012,.018,.04)+primary*lane*.95+secondary*middle*.65+secondary*curb*1.2;
    material+=mix(primary,secondary,.5+.5*sin(pos.z*.5))*wet*.36*(.7+energy.x);
   }else{
+   // Local building coordinates are packed from world XZ into vec2 XY.
    vec2 cell=floor(pos.xz/5.+.5);vec2 local=pos.xz-cell*5.;
-   float side=step(abs(local.z),abs(local.x));
-   vec2 uv=vec2(mix(local.x,local.z,side),pos.y);
+   float side=step(abs(local.y),abs(local.x));
+   vec2 uv=vec2(mix(local.x,local.y,side),pos.y);
    vec2 w=fract(uv*vec2(1.65,1.35));
    vec2 wi=floor(uv*vec2(1.65,1.35));
    float lit=step(.37,hash(wi+cell*17.));
    float pane=step(.17,w.x)*step(w.x,.76)*step(.17,w.y)*step(w.y,.72);
    vec3 neon=mix(primary,secondary,hash(cell+3.));
-   float rim=1.-smoothstep(.025,.105,abs(abs(mix(local.z,local.x,side))-1.95));
+   float rim=1.-smoothstep(.025,.105,abs(abs(mix(local.y,local.x,side))-1.95));
    float signBand=step(.35,fract(pos.y*.25))*step(fract(pos.y*.25),.43)*step(.6,hash(cell));
    material=vec3(.012,.015,.035)+neon*(pane*lit*.65+rim*.9+signBand*(.7+energy.x));
    material+=vec3(.9,.6,.23)*pane*lit*.12;

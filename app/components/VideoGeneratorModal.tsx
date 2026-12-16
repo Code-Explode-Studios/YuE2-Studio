@@ -176,6 +176,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const [lyricsHighlightColor, setLyricsHighlightColor] = useState('#ec4899');
   const [lyricsOffset, setLyricsOffset] = useState(0); // seconds, negative = later
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const animationRef = useRef<number>(0);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -200,6 +201,13 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const exportShader = useRef<ReturnType<typeof createVideoShaderRenderer> | null>(null);
   const shaderProblemRef = useRef('');
   const [shaderProblem, setShaderProblem] = useState('');
+  const retryPreviewShader = useCallback(() => {
+    previewShader.current?.destroy();
+    previewShader.current = null;
+    shaderProblemRef.current = '';
+    setShaderProblem('');
+  }, []);
+
   useEffect(() => {
     shaderProblemRef.current = ''; setShaderProblem('');
     return () => { previewShader.current?.destroy(); previewShader.current = null; };
@@ -253,6 +261,11 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     shaderLyricBox: false,
     shaderTextLayers: false,
   });
+
+  // A scene change is also a chance to recover from a failed preview.
+  useEffect(() => {
+    if (shaderProblemRef.current) retryPreviewShader();
+  }, [config.shaderScene, retryPreviewShader]);
 
   const [effects, setEffects] = useState<EffectConfig>({
     shake: true,
@@ -342,7 +355,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
   const dragRef = useRef<{ layerId: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [hoveredLayer, setHoveredLayer] = useState<string | null>(null);
 
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getCanvasCoords = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     // Account for object-contain — canvas may have letterbox/pillarbox
@@ -450,16 +463,31 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
     dragRef.current = null;
   }, []);
 
-  const handleCanvasWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!canvasRef.current) return;
-    const { x, y } = getCanvasCoords(e as any);
+  const handleCanvasWheel = useCallback((e: WheelEvent) => {
+    if (!canvasRef.current || e.ctrlKey || e.metaKey) return;
+
+    // The preview is fixed beside the settings panel. A normal wheel gesture
+    // over the preview scrolls that panel rather than resizing artwork.
+    if (!e.shiftKey) {
+      const sidebar = sidebarScrollRef.current;
+      if (!sidebar || !e.deltaY) return;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? sidebar.clientHeight : 1;
+      e.preventDefault();
+      sidebar.scrollTop += e.deltaY * unit;
+      return;
+    }
+
+    // Chromium may report Shift + vertical wheel motion on the X axis.
+    const wheelDelta = e.deltaY || e.deltaX;
+    if (!wheelDelta) return;
+    const { x, y } = getCanvasCoords(e);
     const hitId = hitTestLayers(x, y);
     if (!hitId) return;
     e.preventDefault();
-    const delta = e.deltaY > 0 ? -2 : 2; // scroll down = smaller, up = bigger
+    const delta = wheelDelta > 0 ? -2 : 2; // scroll down = smaller, up = bigger
 
     if (hitId === '__visualizer__') {
-      const scaleDelta = e.deltaY > 0 ? -0.05 : 0.05;
+      const scaleDelta = wheelDelta > 0 ? -0.05 : 0.05;
       setConfig(prev => ({ ...prev, visualizerScale: Math.max(0.3, Math.min(2.0, prev.visualizerScale + scaleDelta)) }));
     } else if (hitId === '__lyrics__') {
       setLyricsFontSize(prev => Math.max(16, Math.min(160, prev + delta)));
@@ -469,6 +497,15 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       ));
     }
   }, [textLayers]);
+
+  // React's delegated wheel listeners can be passive. Use a native,
+  // non-passive listener so resizing never scrolls the panel at the same time.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!isOpen || !song || !canvas) return;
+    canvas.addEventListener('wheel', handleCanvasWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', handleCanvasWheel);
+  }, [isOpen, isMobile, song, handleCanvasWheel]);
 
   useEffect(() => {
     configRef.current = config;
@@ -1402,6 +1439,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
       } catch(error) {
         shaderProblemRef.current = error instanceof Error ? error.message : String(error);
         setShaderProblem(shaderProblemRef.current);
+        console.error('[Video Studio] Shader preview failed:', error);
       }
     }
     // --- 2. PRESET DRAWING ---
@@ -2148,6 +2186,14 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
 
   if (!isOpen || !song) return null;
 
+  const shaderErrorNotice = backgroundType === 'shader' && shaderProblem ? (
+    <div role="alert" className="shrink-0 bg-zinc-900 border border-rose-500/40 rounded-lg p-3 text-xs text-rose-200">
+      <p className="font-semibold">Shader preview could not render</p>
+      <p className="break-words max-h-24 overflow-auto mt-1">{shaderProblem}</p>
+      <button type="button" onClick={retryPreviewShader} className="mt-2 rounded bg-zinc-700 px-3 py-1 text-white hover:bg-zinc-600">Retry shader</button>
+    </div>
+  ) : null;
+
   return (
     <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/90 backdrop-blur-md p-0 md:p-4 animate-in fade-in duration-200">
 
@@ -2172,7 +2218,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
             {/* WYSIWYG Hint — above video */}
             <div className="flex items-center justify-center gap-3 py-1 text-[10px] text-zinc-500 bg-black/30">
               <span>🖱 {t('dragToMove')}</span>
-              <span>⚙ {t('scrollToResize')}</span>
+              <span>⚙ Shift + {t('scrollToResize')}</span>
             </div>
 
             {/* Canvas Preview */}
@@ -2186,8 +2232,8 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                 onMouseMove={handleCanvasMouseMove}
                 onMouseUp={handleCanvasMouseUp}
                 onMouseLeave={handleCanvasMouseUp}
-                onWheel={handleCanvasWheel}
               />
+              {shaderErrorNotice && <div className="absolute inset-x-3 top-1/4 z-20">{shaderErrorNotice}</div>}
             </div>
 
             {/* Playback Controls */}
@@ -2268,7 +2314,7 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
             </div>
 
             {/* Content Area */}
-            <div className="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-6 space-y-4 md:space-y-6">
+            <div ref={sidebarScrollRef} className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 md:p-6 space-y-4 md:space-y-6">
                 
                 {/* PRESETS TAB */}
                 {activeTab === 'presets' && backgroundType === 'shader' && <div className="grid grid-cols-2 gap-3">{VIDEO_SHADER_SCENES.map(scene => <button key={scene} type="button" onClick={() => setConfig(c => ({...c,shaderScene:scene}))} className={`flex flex-col items-center gap-2 rounded-xl border p-4 text-xs font-semibold ${config.shaderScene===scene?'border-pink-500 bg-pink-600/20 text-white':'border-white/10 text-zinc-400 hover:bg-white/5'}`}><Aperture size={18}/>{scene}</button>)}</div>}
@@ -2847,12 +2893,12 @@ export const VideoGeneratorModal: React.FC<VideoGeneratorModalProps> = ({ isOpen
                   onMouseMove={handleCanvasMouseMove}
                   onMouseUp={handleCanvasMouseUp}
                   onMouseLeave={handleCanvasMouseUp}
-                  onWheel={handleCanvasWheel}
                />
+               {shaderErrorNotice && <div className="mx-3 mb-2">{shaderErrorNotice}</div>}
 
                {/* Hints */}
                <div className="text-center py-1 text-[10px] text-zinc-500 shrink-0">
-                 🖱 {t('dragToMove')}  ⚙ {t('scrollToResize')}
+                 🖱 {t('dragToMove')}  ⚙ Shift + {t('scrollToResize')}
                </div>
 
                {/* Playback Controls */}
