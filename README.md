@@ -217,6 +217,31 @@ removes the studio. The installed version updates itself. When the installer sto
 for a custom data folder, an old ACE-Step or MiniMax library and downloads by hand, see
 [Get started](guides/en/getting-started.md#quick-start).
 
+## Batch song import (TXT)
+
+Prepare one UTF-8 `.txt` file per song. Each file must begin with `[TITLE]` and contain the three headers `[TITLE]`, `[STYLE]` and `[LYRICS]` in that order, on separate lines. Do not put any text before the first header or split the style and lyrics into separate files.
+
+Example (`midnight-jazz.txt`):
+
+```text
+[TITLE]
+Midnight Jazz
+
+[STYLE]
+1960s soul jazz, Hammond organ, upright bass, brushed drums, 90 BPM
+
+[LYRICS]
+[Verse]
+The moon is shining down tonight
+The city hums beneath its light
+
+[Chorus]
+Let the music carry me
+Where the evening sets me free
+```
+
+Select the completed text files in the batch song importer. Each file represents one song; lyric section tags belong inside the `[LYRICS]` block.
+
 ## How fast is it
 
 How long a 3-minute song takes, by graphics card: averages that installations reported over 30 days
