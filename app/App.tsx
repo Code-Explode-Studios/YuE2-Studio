@@ -2254,6 +2254,10 @@ function AppContent() {
                 loading={libraryRead.isPending}
                 librarySongs={librarySongs}
                 collections={playlists}
+                onOpenAlbum={album => {
+                  chooseBrowserTab('albums');
+                  setCreateBrowserCollectionId(album.id);
+                }}
                 currentSong={currentSong}
                 selectedSong={selectedSong}
                 likedSongIds={likedSongIds}
