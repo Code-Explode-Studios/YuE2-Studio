@@ -181,6 +181,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             songs={songs}
             librarySongs={allSongs}
             collections={playlists}
+            onOpenAlbum={onSelectPlaylist}
             currentSong={currentSong}
             selectedSong={selectedSong}
             likedSongIds={likedSongIds}

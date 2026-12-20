@@ -41,6 +41,7 @@ interface SongListProps {
     librarySongs?: Song[];
     /** Every native playlist and album, for the Unassigned filter. */
     collections?: Playlist[];
+    onOpenAlbum?: (album: Playlist) => void;
     /** The playlist the list shows, when it is not the whole library. */
     scopeName?: string;
     /** The library is still being read: an empty list is not an answer yet. */
@@ -173,6 +174,7 @@ export const SongList: React.FC<SongListProps> = ({
     onSelect,
     librarySongs,
     collections,
+    onOpenAlbum,
     scopeName,
     loading = false,
     onToggleLike,
@@ -300,6 +302,18 @@ export const SongList: React.FC<SongListProps> = ({
         return next;
     });
 
+    const albumsBySong = useMemo(() => {
+        const index = new Map<string, Playlist[]>();
+        for (const album of collections ?? []) {
+            if (album.kind !== 'album') continue;
+            for (const id of new Set(album.songIds ?? [])) {
+                const entries = index.get(id) ?? [];
+                entries.push(album);
+                index.set(id, entries);
+            }
+        }
+        return index;
+    }, [collections]);
     const assignedIds = useMemo(() => new Set(collections?.flatMap(collection => collection.songIds ?? [])), [collections]);
     const words = useMemo(() => searchWords(searchQuery), [searchQuery]);
 
@@ -467,6 +481,8 @@ export const SongList: React.FC<SongListProps> = ({
             key={song.viewKey ?? song.id}
             song={song}
             nested={nested}
+            albums={onOpenAlbum ? albumsBySong.get(song.id) : undefined}
+            onOpenAlbum={onOpenAlbum}
             isCurrent={currentSong?.id === song.id}
             isSelected={selectedSong?.id === song.id}
             isSelectionMode={Boolean(onDeleteMany || onAddManyToAlbum || onAddManyToPlaylist || onMidiMany)}
@@ -887,6 +903,8 @@ export const SongList: React.FC<SongListProps> = ({
 
 interface SongItemProps {
     song: Song;
+    albums?: Playlist[];
+    onOpenAlbum?: (album: Playlist) => void;
     isCurrent: boolean;
     isSelected: boolean;
     isSelectionMode: boolean;
@@ -928,6 +946,8 @@ interface SongItemProps {
 
 export const SongItem: React.FC<SongItemProps> = ({
     song,
+    albums,
+    onOpenAlbum,
     isCurrent,
     isSelected,
     isSelectionMode,
@@ -1198,6 +1218,23 @@ export const SongItem: React.FC<SongItemProps> = ({
                                 {t('cutShort')}
                             </span>
                         ))}
+                        {albums?.length && onOpenAlbum ? (
+                            <span className="inline-flex min-w-0 items-center gap-1">
+                                <button type="button" title={albums[0].name} onClick={event => { event.stopPropagation(); onOpenAlbum(albums[0]); }}
+                                    className="inline-flex min-w-0 max-w-48 items-center gap-1 rounded-sm bg-purple-100 px-1.5 py-0.5 text-[10px] font-medium text-purple-800 hover:bg-purple-200 dark:bg-purple-400/15 dark:text-purple-200 dark:hover:bg-purple-400/25">
+                                    <Disc3 size={12} className="shrink-0" /><span className="truncate">{albums[0].name}</span>
+                                </button>
+                                {albums.length > 1 && (
+                                    <select value="" title={albums.slice(1).map(album => album.name).join(', ')} aria-label={albums.slice(1).map(album => album.name).join(', ')}
+                                        onClick={event => event.stopPropagation()}
+                                        onChange={event => { const album = albums.find(item => item.id === event.target.value); if (album) onOpenAlbum(album); }}
+                                        className="w-12 shrink-0 rounded-sm bg-purple-100 text-[10px] text-purple-800 dark:bg-zinc-800 dark:text-purple-200">
+                                        <option value="" disabled>+{albums.length - 1}</option>
+                                        {albums.slice(1).map(album => <option key={album.id} value={album.id}>{album.name}</option>)}
+                                    </select>
+                                )}
+                            </span>
+                        ) : null}
                         {song.tracksAsked && (
                             <span title={t('tracksForCardHint').replace('{asked}', String(song.tracksAsked))} className="rounded-sm bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-400/15 dark:text-amber-200">
                                 {t('tracksForCard')}
