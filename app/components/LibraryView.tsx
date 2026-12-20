@@ -10,6 +10,7 @@ import { deleteNativePlaylist } from '../services/nativeLibrary';
 import { updateLibraryPlaylists, useLibraryTrashedSongs } from '../services/studioQueries';
 import { named } from '../services/accessibleName';
 import { ConfirmDialog } from './ConfirmDialog';
+import { openAlbumExport } from './ExportDialog';
 import { collectionSongAvailability, PlaylistCover, PlaylistEditModal, PlaylistMenu, playlistSongs } from './PlaylistEditor';
 import { isCard, SongList } from './SongList';
 import { foldStems } from '../services/songStems';
@@ -456,7 +457,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                          play: () => { const ready = playable(playlistMenu.playlist); if (ready.length) onPlayPlaylist(playlistMenu.playlist, ready); },
                          shuffle: () => { const ready = shuffled(playable(playlistMenu.playlist)); if (ready.length) onPlayPlaylist(playlistMenu.playlist, ready); },
                          queue: (next) => songActions.queue?.(playable(playlistMenu.playlist), next),
-                         edit: () => setEditing(playlistMenu.playlist),
+                         exportAlbum: () => openAlbumExport(playlistMenu.playlist.name, playable(playlistMenu.playlist)),
+                          edit: () => setEditing(playlistMenu.playlist),
                          remove: () => setDeleting(playlistMenu.playlist),
                      }}
                  />

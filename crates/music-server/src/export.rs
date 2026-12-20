@@ -511,6 +511,50 @@ pub async fn start(State(state): State<AppState>, Json(start): Json<Start>) -> R
     Ok(Json(json!({ "id": id })))
 }
 
+#[derive(Deserialize)]
+pub struct AlbumFolder {
+    name: String,
+    ids: Vec<String>,
+}
+
+pub async fn album_folder(Json(request): Json<AlbumFolder>) -> Result<Json<Value>, (StatusCode, Json<ApiError>)> {
+    if request.ids.is_empty() || request.ids.len() > 1000 {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Choose 1–1000 tracks".into()));
+    }
+    let files = {
+        let jobs = jobs().lock().expect("jobs");
+        request.ids.iter().map(|id| jobs.get(id).filter(|job| job.done && !job.kept && job.error.is_none()).and_then(|job| job.file.clone())
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "An album track is not ready".into()))).collect::<Result<Vec<_>, _>>()?
+    };
+    let result = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+        let Some(parent) = rfd::FileDialog::new().set_title("Choose where to export the album").pick_folder() else { return Ok(None) };
+        let name = format!("Album - {}", clean_name(&request.name));
+        let mut number = 1;
+        let target = loop {
+            let path = parent.join(if number == 1 { name.clone() } else { format!("{name} ({number})") });
+            match std::fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        for (index, source) in files.iter().enumerate() {
+            let filename = source.file_name().unwrap_or_default().to_string_lossy();
+            let destination = target.join(format!("{:02} - {filename}", index + 1));
+            if let Err(error) = std::fs::copy(source, destination) {
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(error.to_string());
+            }
+        }
+        Ok(Some(target))
+    }).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+      .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(match result {
+        Some(path) => json!({ "path": path.display().to_string() }),
+        None => json!({ "cancelled": true }),
+    }))
+}
+
 pub async fn status(UrlPath(id): UrlPath<String>) -> Result<Json<Value>, (StatusCode, Json<ApiError>)> {
     let jobs = jobs().lock().expect("jobs");
     let job = jobs.get(&id).ok_or_else(|| api_error(StatusCode::NOT_FOUND, "no such export".into()))?;

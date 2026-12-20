@@ -9,6 +9,8 @@ import { useI18n } from '../context/I18nContext';
 import type { TranslationKey } from '../i18n/translations';
 import { apiUrl } from '../services/apiBase';
 import { saveFile } from '../services/saveFile';
+import { isDesktop } from '../services/externalLinks';
+import JSZip from 'jszip';
 import { saveTrackZip } from '../services/trackZip';
 import { SongMidiFiles } from './SongMidiFiles';
 import { AbletonProject } from './AbletonProject';
@@ -20,6 +22,10 @@ const EXPORT_EVENT = 'studio:export';
 /** Opens the export window for a song from anywhere in the studio. */
 export function openExport(song: { id: string; title?: string }) {
   window.dispatchEvent(new CustomEvent(EXPORT_EVENT, { detail: { id: song.id, title: song.title ?? '' } }));
+}
+
+export function openAlbumExport(title: string, songs: { id: string; title: string }[]) {
+  window.dispatchEvent(new CustomEvent(EXPORT_EVENT, { detail: { id: '', title, tracks: songs.map(({ id, title }) => ({ id, title })) } }));
 }
 
 type Format = 'wav' | 'flac' | 'mp3';
@@ -63,7 +69,7 @@ const forget = (id: string) => void fetch(apiUrl(`/v1/exports/${encodeURICompone
 
 export const ExportDialog: React.FC = () => {
   const { t } = useI18n();
-  const [song, setSong] = useState<{ id: string; title: string } | null>(null);
+  const [song, setSong] = useState<{ id: string; title: string; tracks?: { id: string; title: string }[] } | null>(null);
   const [format, setFormat] = useState<Format>('wav');
   const [rate, setRate] = useState<string>('source');
   const [depth, setDepth] = useState<Depth>('24');
@@ -74,6 +80,9 @@ export const ExportDialog: React.FC = () => {
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<Failure | null>(null);
   const [savingZip, setSavingZip] = useState(false);
+  const [albumProgress, setAlbumProgress] = useState('');
+  const [albumRunning, setAlbumRunning] = useState(false);
+  const albumBusy = useRef(false);
   const poll = useRef<number | null>(null);
   const held = useRef<string | null>(null);
 
@@ -86,8 +95,10 @@ export const ExportDialog: React.FC = () => {
 
   useEffect(() => {
     const open = (event: Event) => {
+      if (albumBusy.current) return;
       letGo();
-      setSong((event as CustomEvent<{ id: string; title: string }>).detail);
+      setAlbumProgress('');
+      setSong((event as CustomEvent<{ id: string; title: string; tracks?: { id: string; title: string }[] }>).detail);
       setJob(null);
       setError(null);
     };
@@ -118,7 +129,7 @@ export const ExportDialog: React.FC = () => {
     }
   };
 
-  const busy = job !== null && !job.done;
+  const busy = albumRunning || (job !== null && !job.done);
   const close = () => {
     if (busy) return;
     letGo();
@@ -146,6 +157,60 @@ export const ExportDialog: React.FC = () => {
       mp3_kbps: format === 'mp3' ? Number(kbps) : null,
       loudness,
     };
+    if (song.tracks) {
+      if (albumBusy.current) return;
+      albumBusy.current = true;
+      setAlbumRunning(true);
+      const tracks = song.tracks;
+      const ids: string[] = [];
+      const request = async (path: string, init?: RequestInit) => {
+        const response = await fetch(apiUrl(path), init);
+        const data = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(data?.error ?? `HTTP ${response.status}`);
+        return data;
+      };
+      const post = (path: string, value: unknown) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) });
+      try {
+        for (const track of tracks) {
+          setAlbumProgress(`Exporting ${ids.length + 1}/${tracks.length}: ${track.title}`);
+          const result = await post('/v1/exports', { ...body, song_id: track.id });
+          const id = String(result.id);
+          ids.push(id);
+          for (;;) {
+            const next = await request(`/v1/exports/${encodeURIComponent(id)}`);
+            if (next.done) {
+              if (next.error || !next.report) throw new Error(`${track.title}: ${next.error || 'No export file'}`);
+              break;
+            }
+            await new Promise(resolve => window.setTimeout(resolve, 400));
+          }
+        }
+        if (isDesktop()) {
+          setAlbumProgress('Choose an album destination');
+          const result = await post('/v1/exports/album-folder', { name: song.title, ids });
+          setAlbumProgress(result.cancelled ? 'Cancelled' : `Saved: ${result.path}`);
+        } else {
+          const zip = new JSZip();
+          const safe = (name: string) => name.replace(/[^\p{L}\p{N} ._'()-]/gu, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 120) || 'Album';
+          const folder = zip.folder('Album - ' + safe(song.title))!;
+          for (const [index, id] of ids.entries()) {
+            const response = await fetch(apiUrl(`/v1/exports/${encodeURIComponent(id)}/file`));
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            folder.file(`${String(index + 1).padStart(2, '0')} - ${safe(tracks[index].title)}.${format}`, await response.blob());
+          }
+          await saveFile(`${safe(song.title)}.zip`, { blob: await zip.generateAsync({ type: 'blob' }) });
+          setAlbumProgress('ZIP download started');
+        }
+      } catch (reason) {
+        setError(failureOf('export', reason));
+        setAlbumProgress('');
+      } finally {
+        await Promise.all(ids.map(id => fetch(apiUrl(`/v1/exports/${encodeURIComponent(id)}`), { method: 'DELETE' }).catch(() => undefined)));
+        albumBusy.current = false;
+        setAlbumRunning(false);
+      }
+      return;
+    }
     try {
       const response = await fetch(apiUrl('/v1/exports'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const answer = await response.json().catch(() => null);
@@ -194,7 +259,7 @@ export const ExportDialog: React.FC = () => {
       <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-xl dark:border-white/10 dark:bg-suno-card">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-zinc-900 dark:text-white">{t('exportTitle')}</h2>
+            <h2 className="text-lg font-bold text-zinc-900 dark:text-white">{song.tracks ? 'Export album' : t('exportTitle')}</h2>
             <p className="text-xs text-zinc-500">{t('exportIntro').replace('{title}', song.title || t('untitled'))}</p>
           </div>
           <button type="button" onClick={close} disabled={busy} className="rounded p-1 text-zinc-400 hover:text-zinc-700 disabled:opacity-40 dark:hover:text-zinc-200" title={t('close')} aria-label={t('close')}><X size={16} /></button>
@@ -281,14 +346,15 @@ export const ExportDialog: React.FC = () => {
           </div>
         )}
 
+        {albumProgress && <p className="mt-4 text-sm" role="status">{albumProgress}</p>}
         {error && <div className="mt-3"><FailureNote compact failure={error} onClose={() => setError(null)} /></div>}
 
         <div className="mt-5 flex justify-end gap-2">
-          <button type="button" disabled={savingZip || busy} onClick={() => void exportZip()}
+          {!song.tracks && <button type="button" disabled={savingZip || busy} onClick={() => void exportZip()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-2 text-xs font-semibold text-zinc-700 disabled:opacity-50 dark:border-white/10 dark:text-zinc-200">
             {savingZip ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
             {t('exportMenu')} ZIP
-          </button>
+          </button>}
           {report ? (
             <>
               <button type="button" onClick={again} className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-semibold text-zinc-700 dark:border-white/10 dark:text-zinc-200">{t('exportAgain')}</button>
@@ -301,8 +367,8 @@ export const ExportDialog: React.FC = () => {
           )}
         </div>
 
-        <SongMidiFiles key={song.id} songId={song.id} />
-        <AbletonProject songId={song.id} />
+        {!song.tracks && <><SongMidiFiles key={song.id} songId={song.id} />
+        <AbletonProject songId={song.id} /></>}
       </div>
     </div>,
     document.body,

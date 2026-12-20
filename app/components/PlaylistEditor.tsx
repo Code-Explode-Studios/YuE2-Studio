@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Play, Pencil, Trash2, ListStart, ListEnd, Shuffle, Upload, ImageOff } from 'lucide-react';
+import { X, Play, Pencil, Trash2, ListStart, ListEnd, Shuffle, Upload, ImageOff, Download } from 'lucide-react';
 import type { Playlist, Song } from '../types';
 import type { TrashedSong } from '../services/nativeLibrary';
 import { useI18n } from '../context/I18nContext';
@@ -246,6 +246,7 @@ export interface PlaylistMenuActions {
   queue: (next: boolean) => void;
   edit: () => void;
   remove: () => void;
+  exportAlbum?: () => void;
 }
 
 /** What a playlist offers from its "..." button and from a right click. */
@@ -311,6 +312,7 @@ export const PlaylistMenu: React.FC<{ at: { x: number; y: number } | null; empty
       {item(<ListStart size={14} />, t('playNextMenu'), () => actions.queue(true), { disabled: empty })}
       {item(<ListEnd size={14} />, t('addToQueueMenu'), () => actions.queue(false), { disabled: empty })}
       <div className="mx-2 my-1 h-px bg-white/10" />
+      {kind === 'album' && actions.exportAlbum && item(<Download size={14} />, 'Export album', actions.exportAlbum, { disabled: empty })}
       {item(<Pencil size={14} />, kind === 'album' ? t('editAlbum') : t('editPlaylistDetails'), actions.edit)}
       {item(<Trash2 size={14} />, kind === 'album' ? t('deleteAlbum') : t('deletePlaylist'), actions.remove, { danger: true })}
     </div>,

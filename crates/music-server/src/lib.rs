@@ -2192,6 +2192,7 @@ pub async fn serve_on_port(port: u16) -> anyhow::Result<()> {
         .route("/v1/storage/pick", post(model_storage::pick))
         .route("/v1/storage/cancel", post(model_storage::cancel))
         .route("/v1/exports", post(export::start))
+        .route("/v1/exports/album-folder", post(export::album_folder))
         .route("/v1/exports/{id}", get(export::status).delete(export::forget))
         .route("/v1/exports/{id}/cancel", post(export::cancel))
         .route("/v1/exports/{id}/file", get(export::file))

@@ -11,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { DENSITY_KEY, readDensity, SongItem, type Density } from './SongList';
 import { SongCover } from './AlbumCover';
 import { ConfirmDialog } from './ConfirmDialog';
+import { openAlbumExport } from './ExportDialog';
 import { collectionSongAvailability, reorderVisibleCollectionSongs, PlaylistCover, PlaylistEditModal, PlaylistMenu, playlistLength } from './PlaylistEditor';
 import { PlaylistTakeComparison } from './PlaylistTakeComparison';
 import { preferredTakeStrings } from '../i18n/preferredTake';
@@ -187,6 +188,7 @@ export const PlaylistDetail: React.FC<PlaylistDetailProps> = ({ playlistId, onBa
             if (order.length) onPlaySong(order[0], order);
         },
         queue: (next: boolean) => actions.queue?.(playable, next),
+        exportAlbum: () => openAlbumExport(playlist.name, playable),
         edit: () => setEditing(playlist),
         remove: () => setConfirmDelete(true),
     };
