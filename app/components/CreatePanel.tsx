@@ -560,20 +560,13 @@ const ExpandedTextEditor: React.FC<{
     const onWheel = (event: WheelEvent) => {
       const delta = event.deltaY || event.deltaX;
       if (!delta) return;
-      if (event.shiftKey) {
-        const target = event.target instanceof Element ? event.target.closest('textarea') : null;
-        if (target) {
-          event.preventDefault();
-          target.scrollTop += delta * (event.deltaMode === 1 ? fontSize * 1.6 : event.deltaMode === 2 ? target.clientHeight : 1);
-        }
-        return;
-      }
+      if (!event.shiftKey) return;
       event.preventDefault();
       changeSize(delta < 0 ? 2 : -2);
     };
     node.addEventListener('wheel', onWheel, { passive: false });
     return () => node.removeEventListener('wheel', onWheel);
-  }, [changeSize, fontSize]);
+  }, [changeSize]);
 
   return (
     <dialog ref={dialog} role="dialog" aria-modal="true" aria-label={title}
@@ -590,13 +583,13 @@ const ExpandedTextEditor: React.FC<{
           <h2 className="mr-auto text-lg font-semibold">{title}</h2>
           <div data-editor-zoom className="flex items-center gap-1 rounded-lg border border-zinc-200 p-1 dark:border-white/10">
             <button type="button" className={ICON} aria-label="Decrease text size" title="Decrease text size" disabled={fontSize <= 12} onClick={() => changeSize(-2)}>A−</button>
-            <button type="button" className="min-w-14 rounded px-2 py-1 text-xs tabular-nums hover:bg-zinc-200 dark:hover:bg-white/10" aria-label="Reset text size" title="Reset text size (scroll to zoom)" onClick={() => setFontSize(18)}>{fontSize} px</button>
+            <button type="button" className="min-w-14 rounded px-2 py-1 text-xs tabular-nums hover:bg-zinc-200 dark:hover:bg-white/10" aria-label="Reset text size" title="Reset text size (Shift + wheel to zoom)" onClick={() => setFontSize(18)}>{fontSize} px</button>
             <button type="button" className={ICON} aria-label="Increase text size" title="Increase text size" disabled={fontSize >= 48} onClick={() => changeSize(2)}>A+</button>
           </div>
           <button type="button" onClick={onClose} className={ICON} aria-label={closeLabel} title={closeLabel}><X size={20} /></button>
         </header>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs text-zinc-500 dark:text-zinc-400">
-          <span>Mouse wheel to resize text · Shift + wheel to scroll · Esc to close</span>
+          <span>Mouse wheel to scroll · Shift + wheel to resize text · Esc to close</span>
           {status ?? <span className="tabular-nums">{fields.reduce((count, field) => count + Array.from(field.value).length, 0).toLocaleString()} characters</span>}
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
