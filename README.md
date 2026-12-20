@@ -219,11 +219,14 @@ for a custom data folder, an old ACE-Step or MiniMax library and downloads by ha
 
 ## Batch song import (TXT)
 
-Prepare one UTF-8 `.txt` file per song. Each file must begin with `[TITLE]` and contain the three headers `[TITLE]`, `[STYLE]` and `[LYRICS]` in that order, on separate lines. Do not put any text before the first header or split the style and lyrics into separate files.
+Prepare one UTF-8 `.txt` file per song. Each file may begin with an optional `[ALBUM]` header and should contain `[TITLE]`, `[STYLE]` and `[LYRICS]` in that order, on separate lines. Do not put any text before the first header or split the style and lyrics into separate files.
 
 Example (`midnight-jazz.txt`):
 
 ```text
+[ALBUM]
+Late Night Soul
+
 [TITLE]
 Midnight Jazz
 
@@ -240,7 +243,9 @@ Let the music carry me
 Where the evening sets me free
 ```
 
-Select the completed text files in the batch song importer. Each file represents one song; lyric section tags belong inside the `[LYRICS]` block.
+Select the completed text files in Album Creator using **Import TXT folder** or **Choose TXT files**. Each file represents one song; lyric section tags belong inside the `[LYRICS]` block.
+
+`[ALBUM]` is optional and sets the Album name field from the first non-empty album header in sorted track order. You may include it in just one song or repeat the same name across all songs. Conflicting names produce a warning. Without a header, folder imports use the selected folder name; individual file imports retain the current Album name field. You can always edit Album name before generating into a new library album. Existing album destinations are not renamed.
 
 ## How fast is it
 

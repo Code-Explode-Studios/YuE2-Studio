@@ -1,26 +1,32 @@
 import type { YueRequest } from '../types';
 
-export interface AlbumTrack { id: string; file: string; title: string; style: string; lyrics: string; issue?: string }
+export interface AlbumTrack { id: string; file: string; title: string; style: string; lyrics: string; albumName?: string; issue?: string }
 export const ALBUM_TRACK_LIMIT = 100;
 export const ALBUM_FILE_LIMIT = 256 * 1024;
 
-/** Only these three headers are structural. Verse/Chorus/Bridge tags remain literal lyrics. */
+/** Only these four headers are structural. Verse/Chorus/Bridge tags remain literal lyrics. */
 export function parseAlbumTrack(file: string, raw: string): AlbumTrack {
-  const sections = { title: '', style: '', lyrics: '' };
+  const sections = { album: '', title: '', style: '', lyrics: '' };
   let current: keyof typeof sections | null = null;
   let issue: string | undefined;
   const seen = new Set<string>();
   for (const line of raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')) {
-    const header = /^\s*\[(TITLE|STYLE|LYRICS)\]\s*$/i.exec(line);
+    const header = /^\s*\[(ALBUM|TITLE|STYLE|LYRICS)\]\s*$/i.exec(line);
     if (header) {
       current = header[1].toLowerCase() as keyof typeof sections;
       if (seen.has(current)) issue = 'Duplicate [' + header[1].toUpperCase() + '] header.';
       seen.add(current);
     } else if (current) sections[current] += line + '\n';
-    else if (line.trim()) issue = 'Text before the first header. Use [TITLE], [STYLE], [LYRICS].';
+    else if (line.trim()) issue = 'Text before the first header. Use optional [ALBUM], then [TITLE], [STYLE], [LYRICS].';
   }
   return { id: crypto.randomUUID(), file, title: sections.title.trim() || file.split('/').pop()!.replace(/\.txt$/i, ''),
-    style: sections.style.trim(), lyrics: sections.lyrics.trim(), issue };
+    style: sections.style.trim(), lyrics: sections.lyrics.trim(), albumName: sections.album.trim() || undefined, issue };
+}
+
+/** The first non-empty header in sorted track order wins; warn on conflicts. */
+export function resolveAlbumName(tracks: AlbumTrack[], folder: string) {
+  const names = [...new Set(tracks.map(track => track.albumName?.trim()).filter((name): name is string => !!name))];
+  return { name: names[0] || folder, conflict: names.length > 1 };
 }
 
 export function albumTrackError(track: AlbumTrack, textLimit?: number): string | undefined {

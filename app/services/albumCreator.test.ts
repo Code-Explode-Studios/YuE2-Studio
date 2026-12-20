@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { albumRequests, albumTrackError, parseAlbumTrack } from './albumCreator';
+import { albumRequests, albumTrackError, parseAlbumTrack, resolveAlbumName } from './albumCreator';
 
 describe('album TXT import', () => {
   const source = '\uFEFF[TITLE]\r\nFirst song\r\n\r\n[STYLE]\r\nCountry, warm vocals\r\n\r\n[LYRICS]\r\n[Verse 1]\r\nA new day\r\n[Chorus]\r\nSing again';
@@ -8,6 +8,22 @@ describe('album TXT import', () => {
     const track = parseAlbumTrack('01.txt', source);
     expect(track).toMatchObject({ title:'First song', style:'Country, warm vocals', lyrics:'[Verse 1]\nA new day\n[Chorus]\nSing again' });
     expect(albumTrackError(track)).toBeUndefined();
+  });
+  it('parses optional album metadata without changing song lyrics or title', () => {
+    const track = parseAlbumTrack('01.txt', '[ALBUM]\nMy Album\n' + source.replace(/^\uFEFF/, ''));
+    expect(track.albumName).toBe('My Album');
+    expect(track.title).toBe('First song');
+    expect(track.lyrics).toBe('[Verse 1]\nA new day\n[Chorus]\nSing again');
+    expect(albumTrackError(track)).toBeUndefined();
+  });
+  it('uses the first non-empty album header and reports conflicting names', () => {
+    const a = parseAlbumTrack('01.txt', source);
+    const b = { ...a, albumName: 'First album' };
+    const d = { ...a, albumName: 'Other album' };
+    expect(resolveAlbumName([a], 'Folder')).toEqual({ name: 'Folder', conflict: false });
+    expect(resolveAlbumName([a,b,b], 'Folder')).toEqual({ name: 'First album', conflict: false });
+    expect(resolveAlbumName([a,b,d], 'Folder')).toEqual({ name: 'First album', conflict: true });
+    expect(resolveAlbumName([a], '')).toEqual({ name: '', conflict: false });
   });
   it('uses the filename if a title is omitted', () => {
     const track = parseAlbumTrack('Album/02 Second.txt', '[STYLE]\nRock\n[LYRICS]\nHello');

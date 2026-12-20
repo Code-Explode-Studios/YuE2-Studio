@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, CheckCircle2, Disc3, FileText, FolderOpen, Loader2, Trash2 } from 'lucide-react';
 import type { Playlist, YueRequest } from '../types';
-import { ALBUM_FILE_LIMIT, ALBUM_TRACK_LIMIT, albumTrackError, parseAlbumTrack } from '../services/albumCreator';
+import { ALBUM_FILE_LIMIT, ALBUM_TRACK_LIMIT, albumTrackError, parseAlbumTrack, resolveAlbumName } from '../services/albumCreator';
 import type { AlbumCreatorState } from '../services/useAlbumCreator';
 import { SavedGenrePicker } from './SavedGenres';
 
@@ -30,8 +30,9 @@ export function AlbumCreatorControls({ album, playlists, engine }: { album: Albu
       const tracks = await Promise.all(sorted.map(async f=>parseAlbumTrack(f.webkitRelativePath||f.name,await f.text())));
       album.clear(); album.setTracks(tracks);album.setSelected(tracks[0].id);
       const folder = sorted[0].webkitRelativePath.split('/')[0];
-      if (folder) album.setName(folder);
-      album.setMessage('');
+      const resolved = resolveAlbumName(tracks, folder);
+      if (resolved.name) album.setName(resolved.name);
+      album.setMessage(resolved.conflict ? 'Different [ALBUM] names found. Using the first name in track order; review Album name before generating.' : '');
     } catch(error){album.setMessage(String(error));} finally {setReading(false);}
   };
   return <div className="space-y-3">
@@ -47,7 +48,7 @@ export function AlbumCreatorControls({ album, playlists, engine }: { album: Albu
       <button type="button" disabled={album.locked||reading} onClick={()=>filesPicker.current?.click()} className={button+' w-full'}>Choose TXT files</button>
       <p className="text-xs text-zinc-500">{reading?'Reading…':album.tracks.length+' tracks loaded'}</p>
       {album.tracks.length>0 && <p className={'text-xs '+(invalid?'text-amber-500':'text-emerald-500')}>{invalid?invalid+' tracks need attention':'All files valid'}</p>}
-      <details className="text-left text-xs text-zinc-500"><summary className="cursor-pointer">TXT format</summary><pre className="mt-2 whitespace-pre-wrap">{"[TITLE]\nSong name\n\n[STYLE]\nFull music description\n\n[LYRICS]\n[Verse 1]\nYour lyrics here"}</pre></details>
+      <details className="text-left text-xs text-zinc-500"><summary className="cursor-pointer">TXT format</summary><pre className="mt-2 whitespace-pre-wrap">{"[ALBUM]\nAlbum name (optional)\n\n[TITLE]\nSong name\n\n[STYLE]\nFull music description\n\n[LYRICS]\n[Verse 1]\nYour lyrics here"}</pre></details>
     </div>
     <label className="block space-y-1 text-xs font-semibold">Variations per song<select className={field} disabled={album.locked} value={album.variations} onChange={e=>album.setVariations(Number(e.target.value))}>{[1,2,3].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
     <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={album.randomize} disabled={album.locked} onChange={e=>album.setRandomize(e.target.checked)} className="accent-pink-500"/> Randomize seeds</label>
